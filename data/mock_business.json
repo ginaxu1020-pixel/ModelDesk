@@ -1,0 +1,60 @@
+{
+  "disclaimer": "ModelDesk 本地模拟业务数据，不代表真实账户或支付记录",
+  "accounts": {
+    "demo-account": {
+      "status": "demo_active",
+      "balance_usd": 25.0,
+      "input_tokens": 12000,
+      "output_tokens": 3000,
+      "period": "demo-period",
+      "is_simulated": true,
+      "source": "ModelDesk fixture"
+    }
+  },
+  "errors": {
+    "401": {
+      "meaning": "鉴权失败",
+      "check": [
+        "检查 Authorization Bearer 请求头",
+        "检查密钥是否有效"
+      ],
+      "retry": false
+    },
+    "403": {
+      "meaning": "Forbidden or budget limit",
+      "check": [
+        "Check metadata and permissions"
+      ],
+      "retry": false
+    },
+    "429": {
+      "meaning": "Rate limit",
+      "check": [
+        "Inspect headers and metadata; not a balance diagnosis"
+      ],
+      "retry": true
+    },
+    "500": {
+      "meaning": "服务端处理异常",
+      "check": [
+        "记录 request_id 和时间"
+      ],
+      "retry": true
+    },
+    "503": {
+      "meaning": "服务暂不可用",
+      "check": [
+        "读取 Retry-After",
+        "有限退避重试"
+      ],
+      "retry": true
+    },
+    "402": {
+      "meaning": "Credit limit",
+      "check": [
+        "Check credits and key limits"
+      ],
+      "retry": false
+    }
+  }
+}

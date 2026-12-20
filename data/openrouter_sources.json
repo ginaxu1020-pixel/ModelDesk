@@ -1,0 +1,103 @@
+{
+  "document_count": 12,
+  "chunk_count": 346,
+  "chunk_sha256": "9237a294d367f2cbd7f17c460e2e52a6bd04798e255acf63309a270afc5e80a6",
+  "sources": [
+    {
+      "document_id": "openrouter-quickstart",
+      "source_url": "https://openrouter.ai/docs/quickstart.md",
+      "retrieved_at": "2026-12-17T12:32:55.585622+00:00",
+      "raw_sha256": "d96828f74e3ed110aa061754f4bff70645110d66dd9d5b3a4f9f1bb1c96c62e5",
+      "normalized_sha256": "a8175161f04da5db40dc110255cef1c6b4ec40ff6a2f6dfa500562418985f3ca",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-authentication",
+      "source_url": "https://openrouter.ai/docs/api_reference/authentication.md",
+      "retrieved_at": "2026-12-17T12:32:56.217135+00:00",
+      "raw_sha256": "f2c67e4d3aaad35bdcd3bbcb966284c29da7e13cced7c4fb8059f580fc21801e",
+      "normalized_sha256": "bab548e9d0526cb390f2ea67942ab4f608ee217cd6d310d11be93d9e87cea289",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-overview",
+      "source_url": "https://openrouter.ai/docs/api_reference/overview.md",
+      "retrieved_at": "2026-12-17T12:32:56.960397+00:00",
+      "raw_sha256": "7116d381b16fb2e02bd073dc2746484d30dff5b9e69c68b9e9148de7a2bfb1b5",
+      "normalized_sha256": "be26036b2131c46fdff0922863abdf280aff9ba23d84747644f1a3213cff822c",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-parameters",
+      "source_url": "https://openrouter.ai/docs/api_reference/parameters.md",
+      "retrieved_at": "2026-12-17T12:32:57.514685+00:00",
+      "raw_sha256": "4d1f0beedd17c330b41c27223f2d265f9089831c39fd0c12d7180c11616d0f12",
+      "normalized_sha256": "a9a312a02f8679c23bc6ab92126d638cd95deaf4cd99045161eaf1da616c9021",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-guides-overview-models",
+      "source_url": "https://openrouter.ai/docs/guides/overview/models.md",
+      "retrieved_at": "2026-12-17T12:32:58.300428+00:00",
+      "raw_sha256": "308aa5eebbbe9b4c6dc50f83bef06d912d68d752373f661b345a85bebdcf1608",
+      "normalized_sha256": "411611adc5625f5cf28a011e27f315d4be55efc83f0adb3dc9ed2de533af69b0",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-models",
+      "source_url": "https://openrouter.ai/docs/api_reference/models.md",
+      "retrieved_at": "2026-12-17T12:32:59.502606+00:00",
+      "raw_sha256": "8eb6c6ad9158cf3f1145df8c707f21603602b1448af9f6cf49513403cd490c53",
+      "normalized_sha256": "489d317bde42a62b36566cd164910349343791d0a68f72ca84ecd62bb69dc556",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-limits",
+      "source_url": "https://openrouter.ai/docs/api_reference/limits.md",
+      "retrieved_at": "2026-12-17T12:33:00.215156+00:00",
+      "raw_sha256": "4dd66c223bbbdd5caf14ed3940530bbdf4e12a2141c7a50ab840b4c0b4af0276",
+      "normalized_sha256": "26c1f99cfcc94aec65590d875f669cb9c3ac5cf8c27592372cf90c14e20f02c5",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-errors-and-debugging",
+      "source_url": "https://openrouter.ai/docs/api_reference/errors-and-debugging.md",
+      "retrieved_at": "2026-12-17T12:33:00.801712+00:00",
+      "raw_sha256": "a538f20d6eeb973ef2acbee0d3bf6f94f598e9b2616ea4255c47c52c50b510c4",
+      "normalized_sha256": "8ad1a4051f0760bc0517ace31f23095a2e3c5e040dad8bb46bbbc877d3c6db79",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-api_reference-streaming",
+      "source_url": "https://openrouter.ai/docs/api_reference/streaming.md",
+      "retrieved_at": "2026-12-17T12:33:01.471996+00:00",
+      "raw_sha256": "41297c925f37fd91c7edad6cd9bc54d0c201aba74f40e2670bd13234554aa8e9",
+      "normalized_sha256": "eddc1659ad4540818c2e3708ada1ebe55500aed0dc33af745308c85f2f79ee25",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-guides-features-tool-calling",
+      "source_url": "https://openrouter.ai/docs/guides/features/tool-calling.md",
+      "retrieved_at": "2026-12-17T12:33:02.189716+00:00",
+      "raw_sha256": "d28d90784f527dc4fb7b0c26ff4e83bc98e5c3a49385abe32455a25de2cd6f79",
+      "normalized_sha256": "40fcd1821d4041b7fc84b04120ec9699fa47013b20cdab2c0108011593f4872d",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-faq",
+      "source_url": "https://openrouter.ai/docs/faq.md",
+      "retrieved_at": "2026-12-17T12:33:02.778814+00:00",
+      "raw_sha256": "ffbd7bf7247102758132a6b7ed276e8b0b057088af1edef5a4777629f78d3b36",
+      "normalized_sha256": "a5661cce28761d779ab12ef15c26662a5465ba2b6ea5385ba60ff62f5e9b642f",
+      "license_status": "unconfirmed-local-only"
+    },
+    {
+      "document_id": "openrouter-guides-routing-model-fallbacks",
+      "source_url": "https://openrouter.ai/docs/guides/routing/model-fallbacks.md",
+      "retrieved_at": "2026-12-17T12:33:03.268653+00:00",
+      "raw_sha256": "d88b61eb434374a636142e9e4e1f6c5b1e5860f1a3c20b59f646efeaf033df02",
+      "normalized_sha256": "60a837a3dc5503908a431eba857f1d74c3fbd31e681815710c1958adaeeaed20",
+      "license_status": "unconfirmed-local-only"
+    }
+  ]
+}

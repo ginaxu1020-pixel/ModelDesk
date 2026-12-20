@@ -1,0 +1,23 @@
+# Prometheus 配置文件 — ModelDesk 智能客服系统
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'modeldesk'
+    environment: 'production'
+
+scrape_configs:
+  # ModelDesk 主应用指标
+  - job_name: 'modeldesk-app'
+    static_configs:
+      - targets: ['app:8000']
+        labels:
+          service: 'modeldesk'
+    scrape_interval: 10s
+    metrics_path: '/metrics'
+
+  # Prometheus 自监控
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

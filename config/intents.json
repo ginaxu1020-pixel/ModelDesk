@@ -1,0 +1,29 @@
+{
+  "version": "openrouter-intents-v2.3.2",
+  "sample_source": "developer_configuration_examples_not_user_data_or_human_ground_truth",
+  "selection": "Embedding uses all examples of active classes; LLM uses each explicit few_shot, never list position",
+  "intents": [
+    {"value":"query","group":"query","active":true,"specific":false,"priority":0,"description":"产品能力、模型选择及新用户引导；询问能力不等于故障","examples":["如何查看模型的上下文窗口？","ModelDesk 支持哪些功能？","怎样选择模型？","How do I get started with OpenRouter?"],"few_shot":"怎样选择模型？","patterns":["?","？","怎么","什么","如何","which models","getting started"]},
+    {"value":"complaint","group":"complaint","active":true,"specific":false,"priority":20,"description":"无明确业务任务的不满反馈，不自动等于转人工","examples":["等了好几个小时！","服务太差了！","一直没人处理！"],"few_shot":"服务太差了！","patterns":["投诉","太差","糟糕","horrible","等了很久"]},
+    {"value":"request","group":"request","active":true,"specific":false,"priority":10,"description":"未归入明确业务的请求或不支持操作的范围说明","examples":["请协助处理这个问题","我需要进一步帮助","Please help with my request"],"few_shot":"请协助处理这个问题","patterns":["帮我","需要","please","help","退款","发票","订单","快递","订阅"]},
+    {"value":"greeting","group":"greeting","active":true,"specific":false,"priority":5,"description":"问候","examples":["你好","嗨，有人吗","早上好"],"few_shot":"你好","patterns":["你好","您好","嗨","hello"]},
+    {"value":"technical","group":"technical","active":true,"specific":false,"priority":30,"description":"无法细分的API技术咨询兜底","examples":["Tool Calling 参数错误","请求配置出现异常","I need technical troubleshooting"],"few_shot":"Tool Calling 参数错误","patterns":["api","sdk","报错","error","streaming","tool calling","function calling","流式","参数错误"]},
+    {"value":"billing","group":"billing","active":true,"specific":false,"priority":40,"description":"费用规则、Credits余额、Key花费预算，不是频率限制或Token统计","examples":["Token 怎么计费？","Credits 和计费如何解释？","How can I check my credits balance?"],"few_shot":"Token 怎么计费？","patterns":["credits","credit balance","余额","预算","budget","计费","账单","费用","价格","成本","pricing","cost"]},
+    {"value":"account","group":"account","active":true,"specific":false,"priority":25,"description":"账户基础说明和只读模拟状态，不操作真实账户","examples":["查看模拟账户状态","我的账户是否可用","账户资料咨询"],"few_shot":"查看模拟账户状态","patterns":["邮箱","账户","账号","account"]},
+    {"value":"feedback","group":"feedback","active":true,"specific":false,"priority":20,"description":"正面反馈","examples":["服务很棒！","非常满意","给个好评"],"few_shot":"服务很棒！","patterns":["很棒","满意","好评","great service"]},
+    {"value":"account_security","group":"account","active":true,"specific":true,"priority":80,"description":"泄露或异常访问咨询；不承诺修改权限或密钥","examples":["账户被盗了","发现异常登录","我的API Key可能泄露了"],"few_shot":"我的API Key可能泄露了","patterns":["被盗","异常登录","泄露","安全","compromised","leaked key"]},
+    {"value":"technical_login","group":"technical","active":true,"specific":true,"priority":70,"description":"API认证格式及认证失败；403需核对metadata，不一律归认证","examples":["API 鉴权报401","Bearer 密钥无效","How do I set the Authorization Bearer header?"],"few_shot":"Bearer 密钥无效","patterns":["bearer","authorization","鉴权","认证失败","authentication"]},
+    {"value":"technical_crash","group":"technical","active":true,"specific":true,"priority":60,"description":"非认证、非明确频率限制的API失败及超时，包括需查metadata的402/403","examples":["API 返回500错误","接口返回503","请求处理超时"],"few_shot":"API 返回500错误","patterns":["请求超时","timeout","服务不可用","请求失败"]},
+    {"value":"human_handoff","group":"escalation","active":true,"specific":true,"priority":100,"description":"明确要求人工或升级；仅提供交接说明","examples":["转人工客服","我要找人工","请升级处理"],"few_shot":"转人工客服","patterns":["转人工","人工客服","找人工","升级处理","human agent","supervisor"]},
+    {"value":"api_integration","group":"technical","active":true,"specific":true,"priority":50,"description":"具体API/SDK接入、base_url或最小请求；首次开户入门仍是query","examples":["如何通过OpenAI SDK接入？","base_url应该如何配置？","How can I integrate the SDK?"],"few_shot":"base_url应该如何配置？","patterns":["sdk接入","sdk 接入","sdk集成","base_url","integrate","integration","接入api","接入 api","openai sdk"]},
+    {"value":"rate_limit","group":"technical","active":true,"specific":true,"priority":65,"description":"频率、RPM/TPM及限流重试，不等于Credits或Key花费上限","examples":["请求受到限流应该如何重试？","API返回429怎么办？","How do RPM and TPM rate limits work?"],"few_shot":"请求受到限流应该如何重试？","patterns":["限流","rate limit","rpm","tpm","too many requests","请求频率"]},
+    {"value":"usage_query","group":"billing","active":true,"specific":true,"priority":55,"description":"查询Token或周期使用统计，区别于价格规则和余额","examples":["如何查看Token用量？","现在我想查一下用量。","Show my token usage this week"],"few_shot":"Show my token usage this week","patterns":["查看token","token用量","token 用量","token usage","usage statistics","使用量","用量","消耗多少token"]},
+    {"value":"other","group":"other","active":true,"specific":false,"priority":-1,"description":"未知或缺少上下文，允许澄清","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"escalation","group":"escalation","active":false,"specific":false,"priority":-1,"description":"历史兼容；新分类统一human_handoff","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"order_status","group":"query","active":false,"specific":false,"priority":-1,"description":"历史订单分类，不再主动输出","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"logistics","group":"query","active":false,"specific":false,"priority":-1,"description":"历史物流分类，不再主动输出","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"refund","group":"billing","active":false,"specific":false,"priority":-1,"description":"历史退款分类，不再主动输出","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"invoice","group":"billing","active":false,"specific":false,"priority":-1,"description":"历史发票分类，不再主动输出","examples":[],"few_shot":null,"patterns":[]},
+    {"value":"payment_issue","group":"billing","active":false,"specific":false,"priority":-1,"description":"历史支付分类，不再主动输出","examples":[],"few_shot":null,"patterns":[]}
+  ]
+}

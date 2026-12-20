@@ -1,0 +1,9 @@
+# ModelDesk V2 hybrid retrieval, installed only in the ModelDesk app image.
+sentence-transformers==5.7.0
+transformers==4.46.3
+numpy==1.26.4
+chromadb==0.5.23
+posthog==3.7.0
+jsonschema==4.26.0
+jieba==0.42.1
+rank-bm25==0.2.2

@@ -1,0 +1,122 @@
+# ModelDesk standalone, localhost-only development deployment.
+name: modeldesk-release
+services:
+  app:
+    image: modeldesk-release:cpu
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+    - python
+    - -m
+    - uvicorn
+    - api.main:app
+    - --host
+    - 0.0.0.0
+    - --port
+    - '8000'
+    ports:
+    - 127.0.0.1:${MODELDESK_APP_PORT:-8010}:8000
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY in .env}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:?Set ANTHROPIC_MODEL in .env}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      MODELDESK_INTENT_STRATEGY: ${MODELDESK_INTENT_STRATEGY:-structured}
+      MODELDESK_EVIDENCE_TRACE: ${MODELDESK_EVIDENCE_TRACE:-false}
+      MODELDESK_REQUEST_TIMEOUT_S: ${MODELDESK_REQUEST_TIMEOUT_S:-50}
+      MODELDESK_RAG_PRELOAD: ${MODELDESK_RAG_PRELOAD:-true}
+      MODELDESK_STRUCTURED_INTENT_TIMEOUT_S: ${MODELDESK_STRUCTURED_INTENT_TIMEOUT_S:-45}
+      MODELDESK_INTENT_BGE_TIMEOUT_S: ${MODELDESK_INTENT_BGE_TIMEOUT_S:-8}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set-REDIS_PASSWORD}@redis:6379/0
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: '8000'
+      CHROMA_PERSIST_DIRECTORY: /app/data/chroma_modeldesk
+      MODELDESK_KNOWLEDGE_COLLECTION: modeldesk_knowledge_v1
+      MODELDESK_KB_SOURCE: openrouter
+      MODELDESK_OPENROUTER_RAG_MODE: ${MODELDESK_OPENROUTER_RAG_MODE:-fast}
+      MODELDESK_BGE_COLLECTION: modeldesk_knowledge_bge_m3_v1
+      MODELDESK_RAG_MODE: ${MODELDESK_RAG_MODE:-fast}
+      MODELDESK_BGE_DEVICE: ${MODELDESK_BGE_DEVICE:-cpu}
+      MODELDESK_HF_CACHE: /home/modeldesk/.cache/huggingface/hub
+      HF_HOME: /home/modeldesk/.cache/huggingface
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      ANONYMIZED_TELEMETRY: 'FALSE'
+      MODELDESK_SEED_DEMO_DOCS: 'false'
+      MODELDESK_ENV: ${MODELDESK_ENV:-development}
+      MCP_EXTERNAL_ENABLED: ${MCP_EXTERNAL_ENABLED:-false}
+      PYTHONPATH: /app
+      MODELDESK_BGE_REVISION: ${MODELDESK_BGE_REVISION:-5617a9f61b028005a4858fdac845db406aefb181}
+      INTENT_EMBEDDING_PROVIDER: ${INTENT_EMBEDDING_PROVIDER:-local-bge}
+      INTENT_EMBEDDING_ENABLED: ${INTENT_EMBEDDING_ENABLED:-true}
+      SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+      MODELDESK_API_TOKENS: ${MODELDESK_API_TOKENS:-}
+    volumes:
+    - ./data/openrouter_v21:/app/data/openrouter_v21
+    - ./data/runtime:/app/data/runtime
+    - ./data/eval:/app/data/eval
+    - ./.cache:/home/modeldesk/.cache
+    - modeldesk-app-data:/app/data/chroma_modeldesk
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/health',
+        timeout=5).read()
+      interval: 30s
+      timeout: 10s
+      start_period: 180s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+  redis:
+    image: redis:7-alpine
+    ports:
+    - 127.0.0.1:${MODELDESK_REDIS_PORT:-6389}:6379
+    command:
+    - redis-server
+    - --appendonly
+    - 'yes'
+    - --requirepass
+    - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    volumes:
+    - modeldesk-redis:/data
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  chromadb:
+    image: chromadb/chroma:0.5.23
+    ports:
+    - 127.0.0.1:${MODELDESK_CHROMA_PORT:-8011}:8000
+    environment:
+      IS_PERSISTENT: 'TRUE'
+      PERSIST_DIRECTORY: /chroma/chroma
+      ANONYMIZED_TELEMETRY: 'FALSE'
+    volumes:
+    - modeldesk-chroma:/chroma/chroma
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/heartbeat',
+        timeout=5).read()
+      interval: 5s
+      timeout: 6s
+      retries: 20
+volumes:
+  modeldesk-app-data: null
+  modeldesk-redis: null
+  modeldesk-chroma: null
