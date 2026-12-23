@@ -52,7 +52,9 @@ def test_unmatched_retains_contracts_and_tool_scope():
         prompt = agent._build_system_prompt(req)
         assert agent.profile.mission in prompt
         assert all(step in prompt for step in agent.profile.workflow)
-        assert set(agent.profile.tool_scope) == set(agent.get_tools())
+        # Archive-free evaluation harness has no MemoryManager; the formal chat
+        # endpoint adds the optional shared read_memory tool.
+        assert set(agent.profile.tool_scope) - {"read_memory"} == set(agent.get_tools())
         for stale in ('虚拟平台', '模拟知识库', 'demo-free', 'demo-pro', '订阅咨询', '查询模拟用量与方案'):
             assert stale not in prompt + agent._build_role_packet(req)
 

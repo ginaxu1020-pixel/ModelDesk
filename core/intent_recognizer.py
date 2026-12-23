@@ -1,14 +1,4 @@
-﻿"""
-亮点：端到端意图识别
-
-三路融合策略：
-  1. LLM 语义理解（权重 70%）—— 主力，理解复杂语义和上下文
-  2. Embedding 向量相似度（权重 20%）—— 快速匹配常见表达
-  3. 关键词模式匹配（权重 10%）—— 零延迟兜底
-
-三路结果通过加权投票合并，置信度低于阈值时降级为 OTHER。
-LLM 和 Embedding 并行调用，不串行等待。
-"""
+﻿"""ModelDesk S2 意图识别，默认结构化分类并在失败时依次使用本地 BGE 与 Pattern。兼容可选 legacy 融合策略。"""
 import asyncio
 import math
 import hashlib
@@ -26,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from anthropic import AsyncAnthropic
 
 from core.llm_utils import create_message, extract_text_content
+from core import memory_trace
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +31,9 @@ class IntentCategory(Enum):
     BILLING    = "billing"     # Credits、预算及费用
     ACCOUNT    = "account"     # 账户管理
     FEEDBACK   = "feedback"    # 正面反馈
-    ORDER_STATUS = "order_status"        # 订单状态
-    LOGISTICS = "logistics"              # 物流配送
-    REFUND = "refund"                    # 退款/退货
+    ORDER_STATUS = "order_status"        # 历史意图兼容
+    LOGISTICS = "logistics"              # 历史意图兼容
+    REFUND = "refund"                    # 历史意图兼容
     INVOICE = "invoice"                  # 发票
     PAYMENT_ISSUE = "payment_issue"      # 支付/扣款异常
     ACCOUNT_SECURITY = "account_security" # 账户安全
@@ -76,8 +67,11 @@ class IntentResult:
     intent_strategy: str = "legacy"
     structured_valid: bool = False
     secondary_intents: List[str] = field(default_factory=list)
-    context_intents: List[str] = field(default_factory=list)
-    negated_intents: List[str] = field(default_factory=list)
+    protocol_version: Optional[str] = None
+    classification_status: str = "legacy"
+    clarification_required: bool = False
+    classification_stop_reason: Optional[str] = None
+    validation_diagnostic: Dict[str, Any] = field(default_factory=dict)
     classification_source: str = "legacy_fusion"
     fallback: bool = False
     fallback_reason: Optional[str] = None
@@ -86,6 +80,9 @@ class IntentResult:
     usage: Dict[str, Any] = field(default_factory=dict)
     embedding_similarity: Optional[float] = None
     fallback_attempts: List[Dict[str, Any]] = field(default_factory=list)
+    profile_patch: Dict[str, Any] = field(default_factory=dict)
+    event_updates: List[Dict[str, Any]] = field(default_factory=list)
+    memory_routing_adjustment: Optional[str] = None
 
 
 # ── Few-shot 模板（同时用于 LLM 示例和 Embedding 匹配）────────────────────────
@@ -151,11 +148,8 @@ def _cosine(a: List[float], b: List[float]) -> float:
 
 
 class IntentRecognizer:
-    """
-    端到端意图识别器。
-
-    LLM 使用 Anthropic Messages 客户端，向量使用独立的硅基流动客户端。
-    模板向量在首次请求时生成并缓存；在线不可用时整次匹配回退本地 n-gram。
+    """结构化识别当前有效任务，使用 Anthropic Messages 兼容客户端。
+    发布配置共享本地 BGE 模型用于分类后备；可选 legacy 策略使用融合投票。
     """
 
     def __init__(
@@ -208,14 +202,17 @@ class IntentRecognizer:
             cached.model_calls = 0
             cached.usage = {}
             cached.latency_ms = 0.
+            # Cached routing may be reused; don't replay historical mutations.
+            cached.profile_patch = {}
+            cached.event_updates = []
             return cached
         self.cache_misses += 1
 
         t0 = time.monotonic()
         if getattr(self, 'strategy', 'legacy') == 'structured':
-            result = await self._recognize_structured(message, history)
+            result = await self._recognize_structured(message, history, state)
             # Do not let degraded predictions conceal provider recovery.
-            if not result.fallback:
+            if not result.fallback and not result.profile_patch and not result.event_updates:
                 self._save_cache(key, result, 300)
             return result
 
@@ -264,14 +261,29 @@ class IntentRecognizer:
         self._cache[key] = copy.deepcopy(result)
         self._cache_expiries[key] = time.monotonic() + ttl
 
-    async def _structured_classify(self, message, history):
-        from core.structured_intent import EXTENSION, decode, parse_data, DiagnosticError, OutputTruncated
+    def _build_structured_prompt(self, message, history, state=None):
+        from core.structured_intent import EXTENSION
+        from core.conversation_state import normalize_intent_tasks
+        current = {'role': 'user', 'content': message}
+        if state and isinstance(state.get('memory_turn', 0), int):
+            current['turn'] = str(state.get('memory_turn', 0)+1)
+        natural = {'messages': [dict(turn=m.get('turn', i), role=m['role'], content=m['content'])
+                   for i, m in enumerate((history or []) + [current])]}
+        if state:
+            natural['current_memory_state'] = {k: state[k] for k in ('event_states', 'memory_event_candidates') if k in state}
+            if 'intent_tasks' in state:
+                natural['current_memory_state']['intent_tasks'] = normalize_intent_tasks(state['intent_tasks'])
+        prompt = self._build_classification_prompt(message, history, structured=True) + EXTENSION + json.dumps(natural, ensure_ascii=False)
+        return prompt, natural
+
+    async def _structured_classify(self, message, history, state=None):
+        from core.structured_intent import decode, parse_data, DiagnosticError, OutputTruncated
         from core.deadline import require, RequestBudgetExceeded
         require('intent_structured')
-        natural = {'messages': [dict(turn=i, role=m['role'], content=m['content'])
-                   for i, m in enumerate((history or []) + [{'role': 'user', 'content': message}])]}
-        prompt = self._build_classification_prompt(message, history) + EXTENSION + json.dumps(natural, ensure_ascii=False)
+        prompt, natural = self._build_structured_prompt(message, history, state)
+        memory_trace.bind_intent('intent_structured', prompt, message, history, self._clean_text, natural)
         response = None
+        decoded = None
         try:
             # One normal API attempt; the legacy client's retry policy is unchanged.
             client = self.client.with_options(max_retries=0)
@@ -281,11 +293,14 @@ class IntentRecognizer:
                 timeout=max(.1, float(os.getenv('MODELDESK_STRUCTURED_INTENT_TIMEOUT_S', '45'))))
             if getattr(response, 'stop_reason', None) == 'max_tokens':
                 raise OutputTruncated()
-            data = parse_data(decode(extract_text_content(response.content)), [])
-            data.pop('reasoning', None)  # Never persist model reasoning.
+            decoded = decode(extract_text_content(response.content))
+            data = parse_data(decoded, [])
             result = {'valid': True, 'structured': data, 'failure_reason': None}
         except DiagnosticError as ex:
-            result = {'valid': False, 'failure_reason': ex.code}
+            result = {'valid': False, 'failure_reason': ex.code,
+                      'validation_diagnostic': {'path': ex.path, 'subtype': ex.details.get('subtype')}}
+            memory_trace.emit("intent_validation_failure", code=ex.code, path=ex.path,
+                              subtype=ex.details.get("subtype"))
         except OutputTruncated:
             result = {'valid': False, 'failure_reason': 'output_truncated'}
         except RequestBudgetExceeded:
@@ -294,6 +309,11 @@ class IntentRecognizer:
             result = {'valid': False, 'failure_reason': 'timeout'}
         except Exception as ex:
             result = {'valid': False, 'failure_reason': type(ex).__name__}
+        # Independent, evidence-checked memory changes can survive an invalid
+        # routing schema only if the complete JSON object was safely decoded.
+        if decoded is not None:
+            result['memory_fields'] = {k: decoded[k] for k in ('profile_patch', 'event_updates') if k in decoded}
+        result['stop_reason'] = getattr(response, 'stop_reason', None)
         usage = getattr(response, 'usage', None)
         result['usage'] = {k: (usage.get(k) if isinstance(usage, dict) else getattr(usage, k, None))
             for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')}
@@ -310,26 +330,50 @@ class IntentRecognizer:
         return await wait(lambda:self._embedding_recognize(message, self._fallback_embedding),
             max(.1, float(os.getenv('MODELDESK_INTENT_BGE_TIMEOUT_S', '8'))), 'intent.embedding')
 
-    async def _recognize_structured(self, message, history):
-        from core.structured_intent import decide
+    async def _recognize_structured(self, message, history, state=None):
+        from core.structured_intent import decide, VERSION
         started = time.monotonic()
-        classification = await self._structured_classify(message, history)
+        classification = await self._structured_classify(message, history, state)
         async def pattern():
             return self._pattern_recognize(message)
         pred = await decide(classification, lambda: self._fallback_bge(message), pattern)
         cat = IntentCategory(pred['intent'])
-        data = classification.get('structured') or {}
+        data = (classification.get('structured') or {}) if classification.get('valid') else {}
+        memory_fields = classification.get('memory_fields', data)
+        from core.memory_protocol import profile_patch, event_updates, history_question
+        adjustment = None
+        if cat == IntentCategory.OTHER and history_question(message) and not pred['clarification_required']:
+            cat, adjustment = IntentCategory.QUERY, "explicit_history_question"
+        # Narrow recovery for an explicit cancellation followed by a distinct
+        # named rate-limit task. The original fallback prediction remains observable.
+        if (cat in {IntentCategory.BILLING, IntentCategory.USAGE_QUERY}
+                and re.search(r"(?:不用|取消|不要).{0,10}(?:余额|credits).{0,12}(?:继续|接着).{0,12}(?:429|限流)", message, re.I)):
+            cat, adjustment = IntentCategory.RATE_LIMIT, "explicit_cancel_and_rate_limit"
+        patch = profile_patch(memory_fields.get("profile_patch"), message)
+        updates = event_updates(memory_fields.get("event_updates"))
+        memory_trace.emit("memory_understanding", profile_patch=patch, event_updates=updates,
+                          original_intent=pred["intent"], routing_adjustment=adjustment,
+                           received_profile_fields=list(memory_fields["profile_patch"])[:20] if isinstance(memory_fields.get("profile_patch"), dict) else None,
+                           received_event_count=len(memory_fields["event_updates"]) if isinstance(memory_fields.get("event_updates"), list) else None)
+        failure = pred['fallback_reason']
+        status = 'valid' if classification['valid'] else 'degraded'
+        if pred['clarification_required']:
+            status = 'exhausted' if failure in {'schema_error', 'json_parse_error', 'output_truncated', 'invalid_structure'} else 'system_error'
+        secondary = [r['intent'] for r in data.get('secondary_intents', [])]
+        if adjustment == 'explicit_cancel_and_rate_limit':
+            secondary = [i for i in secondary if i not in {'billing', 'usage_query', 'rate_limit'}]
         return IntentResult(intent=cat, confidence=pred['confidence'], urgency=self._urgency(message, cat),
             intent_group=self._intent_group(cat), entities=self._extract_entities(message), reasoning='',
             latency_ms=(time.monotonic()-started)*1000, intent_strategy='structured',
             structured_valid=classification['valid'], classification_source=pred['decision_source'],
-            secondary_intents=[r['intent'] for r in data.get('secondary_intents', [])],
-            context_intents=[r['intent'] for r in data.get('context_intents', [])],
-            negated_intents=[r['intent'] for r in data.get('negated_intents', [])],
+            secondary_intents=secondary, protocol_version=VERSION, classification_status=status,
+            clarification_required=pred['clarification_required'], classification_stop_reason=classification.get('stop_reason'),
+            validation_diagnostic=classification.get('validation_diagnostic', {}),
             fallback=pred['fallback'], fallback_reason=pred['fallback_reason'],
             fallback_attempts=pred['attempts'], model_calls=1, usage=classification.get('usage', {}),
             embedding_source='local-bge/BAAI/bge-m3' if pred['decision_source']=='local-bge' else 'not_executed_or_unavailable',
-            embedding_similarity=pred['confidence'] if pred['decision_source']=='local-bge' else None)
+            embedding_similarity=pred['confidence'] if pred['decision_source']=='local-bge' else None,
+            profile_patch=patch, event_updates=updates, memory_routing_adjustment=adjustment)
 
     async def check_embedding(self, message: str) -> Dict[str, Any]:
         """独立验证向量链路；不调用 LLM，也不写入意图识别结果缓存。"""
@@ -362,7 +406,7 @@ class IntentRecognizer:
 
     # ── 三路识别策略 ──────────────────────────────────────────────────────────
 
-    def _build_classification_prompt(self, message, history):
+    def _build_classification_prompt(self, message, history, *, structured=False):
         message = self._clean_text(message)
         # 构建 Few-shot 示例
         examples = "\n".join(
@@ -378,6 +422,8 @@ class IntentRecognizer:
                 for m in history[-3:]
             )
 
+        output = ('返回当前有效任务的结构化 JSON，字段定义见下方协议。' if structured else
+                  '返回格式（仅 JSON，不要其他文字）:\n{"intent": "<意图值>", "confidence": <0-1>, "reasoning": "<一句话说明>"}')
         prompt = f"""你是客服意图分析专家。根据示例判断用户意图，返回 JSON。
 如果用户问题能匹配细粒度业务意图，请优先返回细粒度意图，而不是宽泛大类。
 API/SDK接入返回api_integration；认证格式或401返回technical_login；其他API错误返回technical_crash。
@@ -394,8 +440,7 @@ Credits余额、Key花费预算及价格规则返回billing。首次获取Key、
         {ctx}
         用户消息: "{message}"
 
-返回格式（仅 JSON，不要其他文字）:
-{{"intent": "<意图值>", "confidence": <0-1>, "reasoning": "<一句话说明>"}}
+{output}
 
 可选意图: {", ".join(c.value for c in IntentCategory if c in ACTIVE_INTENTS)}"""
         return self._clean_text(prompt)
@@ -408,6 +453,7 @@ Credits余额、Key花费预算及价格规则返回billing。首次获取Key、
     ) -> Dict[str, Any]:
         """策略 1：LLM 语义理解（Few-shot + 上下文）。"""
         prompt = self._build_classification_prompt(message, history)
+        memory_trace.bind_intent('intent', prompt, message, history, self._clean_text)
 
         try:
             resp = await asyncio.wait_for(create_message(self.client,
@@ -591,7 +637,7 @@ Credits余额、Key花费预算及价格规则返回billing。首次获取Key、
         from core.structured_intent import VERSION, EXTENSION
         from core.embedding_service import local_config
         payload.update(strategy=getattr(self, 'strategy', 'legacy'), schema=VERSION,
-            prompt=self._build_classification_prompt(message, history), extension=EXTENSION,
+            prompt=self._build_classification_prompt(message, history, structured=getattr(self, 'strategy', 'legacy') == 'structured'), extension=EXTENSION,
             model=getattr(self, 'model', None), endpoint=str(getattr(getattr(self, 'client', None), 'base_url', '')),
             provider=getattr(getattr(self, '_embedding', None), 'provider', None),
             local_config=repr(local_config().canonical()), state=state or {})
@@ -602,6 +648,7 @@ Credits余额、Key花费预算及价格规则返回billing。首次获取Key、
                 {
                     "role": self._clean_text(item.get("role", ""))[:20],
                     "content": self._clean_text(item.get("content", "")),
+                    "turn": item.get("turn"),
                 }
                 for item in (history if getattr(self, 'strategy', 'legacy')=='structured' else history[-3:])
             ]

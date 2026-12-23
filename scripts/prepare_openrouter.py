@@ -7,8 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build_openrouter_kb import DATA, clean, chunks, digest
-from scripts.evaluate_openrouter_offline import improve
+from scripts.build_openrouter_kb import DATA, clean, chunks, digest, improve
 
 BASELINE = ROOT / "data/openrouter_sources.json"
 RUNTIME = ROOT / "data/runtime/openrouter"

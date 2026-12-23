@@ -38,7 +38,7 @@ def make_kb():
 
 def test_repeated_document_import_is_idempotent():
     kb = make_kb()
-    doc = {'title': '退款政策', 'content': '7 天内可以申请退款。'}
+    doc = {'title': 'API 鉴权', 'content': '使用 Bearer 密钥进行身份验证。'}
     assert kb.add_documents([doc, doc]) == 1
     assert kb.add_documents([doc]) == 1
     assert len(kb._collection.rows) == 1
@@ -70,3 +70,21 @@ def test_long_unpunctuated_text_respects_chunk_size():
     chunks = kb._chunk_text('长' * 1201, chunk_size=500)
     assert [len(c) for c in chunks] == [500, 500, 201]
     assert ''.join(chunks) == '长' * 1201
+
+
+def test_demo_seed_uses_modeldesk_documents():
+    kb = make_kb()
+    kb._load_default_docs()
+    assert kb._collection.rows
+    from tooling.knowledge_documents import load_documents
+    assert {meta["source_document_id"] for _, meta in kb._collection.rows.values()} == {
+        doc["document_id"] for doc in load_documents()
+    }
+    assert all(meta["source"].startswith("ModelDesk ")
+               for _, meta in kb._collection.rows.values())
+
+
+def test_document_loader_cli_compatibility():
+    from scripts.ingest_modeldesk import load_documents as cli_loader
+    from tooling.knowledge_documents import load_documents
+    assert cli_loader is load_documents

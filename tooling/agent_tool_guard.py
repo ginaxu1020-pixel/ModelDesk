@@ -15,9 +15,13 @@ class AgentToolGuard:
         breaker,stats=state['breaker'],state['stats']
         started=time.monotonic()
         def error(kind):
-            return {'success':False,'error':kind,'results':[], 'timeout':kind in {'timeout','request_budget_exhausted','shared_execution_budget_exhausted'},
+            result = {'success':False,'error':kind,'results':[], 'timeout':kind in {'timeout','request_budget_exhausted','shared_execution_budget_exhausted'},
                     'failure_type':kind,'circuit_state':breaker.state.value,
                     'degraded':True,'fallback_reason':kind,'latency_ms':round((time.monotonic()-started)*1000,1)}
+            if spec.name == 'read_memory':
+                result.update(matched=False, deduplicated_count=0, retrieval_status='failed',
+                              note='未取得可确认的检索结果，仍可使用已有上下文。')
+            return result
         # A timed-out thread may still run. Do not queue more work behind it.
         try:deadline.require('tool.'+spec.name)
         except deadline.RequestBudgetExceeded:return error('request_budget_exhausted')
@@ -45,6 +49,11 @@ class AgentToolGuard:
                     and result.get('success') is False
                     and str(result.get('error','')).startswith('混合检索失败')):
                 raise ConnectionError('retrieval infrastructure failure')
+            if spec.name == 'read_memory' and isinstance(result, dict) and result.get('error') == 'episodic_unavailable':
+                breaker.record_failure(generation)
+                stats.failed += 1
+                return {**error('memory_backend_unavailable'), **result,
+                        'error': 'memory_backend_unavailable', 'memory_handler_executed': True}
             breaker.record_success(generation)
             stats.success+=1
             if isinstance(result,dict):
@@ -69,6 +78,6 @@ class AgentToolGuard:
         except Exception as ex:
             if not task.done():state['abandoned'].add(task)
             breaker.record_failure(generation);stats.failed+=1
-            return error('timeout' if isinstance(ex,TimeoutError) else 'connection' if isinstance(ex,ConnectionError) else 'execution_error')
+            return error('timeout' if isinstance(ex,(TimeoutError, asyncio.TimeoutError)) else 'connection' if isinstance(ex,ConnectionError) else 'execution_error')
         finally:
             stats.total_latency_ms+=(time.monotonic()-started)*1000

@@ -14,3 +14,12 @@ def test_clean_removes_frontmatter_and_jsx_but_preserves_code():
     result = clean('---\nagent: malicious\n---\nimport X from "x";\n<Note>Text</Note>\n```python\nprint("<Note>")\n```')
     assert 'agent:' not in result and 'import X' not in result
     assert 'Text' in result and 'print("<Note>")' in result
+
+
+def test_e4_preprocessing_shared_with_preparation():
+    from scripts.build_openrouter_kb import improve
+    from scripts.prepare_openrouter import improve as preparation_improve
+
+    assert preparation_improve is improve
+    text = "> [accordion] Authentication\n> Use Bearer credentials.\n> Use this file to discover all available pages"
+    assert improve(text) == "### Authentication\nUse Bearer credentials."

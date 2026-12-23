@@ -127,7 +127,6 @@ def test_online_failure_diagnostics_do_not_expose_key(monkeypatch, caplog):
 @pytest.mark.parametrize('source,success', [('siliconflow/BAAI/bge-m3', True), ('local-ngram', False)])
 def test_embedding_check_endpoint_does_not_call_chat_model(monkeypatch, source, success):
     pytest.importorskip('prometheus_client', reason='HTTP integration requires the existing application dependency')
-    pytest.importorskip('mcp', reason='HTTP integration requires a working MCP SDK and Windows pywin32 when applicable', exc_type=ImportError)
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     # API module normally loads .env on import; tests must not read real credentials.
@@ -135,7 +134,7 @@ def test_embedding_check_endpoint_does_not_call_chat_model(monkeypatch, source, 
     import api.main as api
     from core.intent_recognizer import IntentCategory
     async def run():
-        rec = IntentRecognizer('test', strategy='legacy')
+        rec = IntentRecognizer('test')
         rec._embedding_recognize = AsyncMock(return_value={
             'intent': IntentCategory.BILLING, 'confidence': .8, 'source': source})
         rec._llm_recognize = AsyncMock(side_effect=AssertionError('must not call LLM'))
@@ -191,6 +190,7 @@ def test_intent_response_exposes_embedding_source(monkeypatch):
     from unittest.mock import AsyncMock
     async def run():
         monkeypatch.delenv('SILICONFLOW_API_KEY',raising=False)
+        monkeypatch.setenv('INTENT_EMBEDDING_PROVIDER', 'local')
         rec=IntentRecognizer('test', strategy='legacy')
         rec._llm_recognize=AsyncMock(return_value={'intent':IntentCategory.BILLING,'confidence':.95})
         result=await rec.recognize('如何计费')

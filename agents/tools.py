@@ -12,7 +12,7 @@
   - 人工升级摘要
   - 共享知识库 RAG
 
-订单查询、退款执行、账单修改等需要真实业务系统授权的动作不在这里伪造。
+真实账户修改、充值退款和密钥操作需要业务系统授权；本项目仅提供模拟数据与只读支持。
 """
 
 from __future__ import annotations
@@ -61,6 +61,25 @@ def make_tool(
         },
         handler=handler,
         read_only=read_only or name in {"search_knowledge_base", "get_account_status", "get_usage_statistics", "get_rate_limit", "get_subscription_info", "get_api_error_details", "lookup_error_code", "inspect_request_context"},
+    )
+
+
+def build_memory_tool(memory):
+    async def read(req, args):
+        result = await memory.read_memory(req.user_id, req.conv_id, req.memory_context,
+                                          args["query"], args.get("scope", "all"), args.get("limit", 3))
+        return {**result, "memory_handler_executed": True}
+
+    return AgentToolSpec(
+        name="read_memory",
+        description="只读回顾用户此前提供的普通事实、项目代号、环境、偏好、讨论、步骤、决定或反馈。初始历史窗口有限；未展示或节选轮次仍可能可读。若当前证据不足，先用原问题的具体关键词查询，再说明查询结果。conversation查本会话轮次，episodic查已归档事件，all先查本会话再查归档。matched表示有效匹配（去重前），results只返回需新增的记忆，deduplicated_count为已注入而省略的数量。matched=true且results为空、提示已全部去重时，直接使用当前上下文；retrieval_status为partial或failed时按实际查询限制回答。历史证据不能激活旧任务或代替实时查询。",
+        input_schema={"type": "object", "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 400},
+            "scope": {"type": "string", "enum": ["conversation", "episodic", "all"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 3},
+        }, "required": ["query"], "additionalProperties": False},
+        handler=read, allowed_agents=("general", "technical", "billing"),
+        retry_safe=True, read_only=True,
     )
 
 

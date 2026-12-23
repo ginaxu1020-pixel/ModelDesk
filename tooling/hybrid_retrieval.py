@@ -203,10 +203,10 @@ class LocalDenseIndexes:
 
 
 class HybridRetriever:
-    """ModelDesk R5/R6 service on the existing knowledge collection.
+    """Hybrid retrieval over the configured knowledge collection.
 
-    The legacy collection remains authoritative. BGE and BM25 are derived indexes.
-    All model and index work is lazy; one instance is shared by Agent tools.
+    BGE and BM25 are derived indexes. Startup may preload them, and Agent tools
+    share a single retriever.
     """
 
     async def _run_sync(self, operation, *args):
@@ -481,14 +481,6 @@ class HybridRetriever:
             raise
         except Exception as ex:
             return ToolResult(False, [], "knowledge_search", error=f"混合检索失败: {type(ex).__name__}")
-        key = (mode, self._version, self.bge_collection, "BAAI/bge-m3", self.device,
-               getattr(manager, "_model", None), 10, 10, 60, 1, 1, top_k, query)
-        cached = None  # completed cache is managed by search(), including permission scope
-        if cached and cached[0] > time.monotonic():
-            import copy
-            result = copy.deepcopy(cached[1])
-            result.cached = True
-            return result
         try:
             retrieved, retrieval_timings = await self._run_sync(self._retrieve_with_timings, query)
             pool, errors, by_id, retrieved_version = retrieved
@@ -501,7 +493,7 @@ class HybridRetriever:
         selected, reranked, degraded = pool[:top_k], False, bool(errors)
         reason = ", ".join(errors) if errors else None
         if mode == "accurate" and len(pool) > top_k:
-            # Match the frozen R6 prompt payload exactly; enrich evidence only after reranking.
+            # Preserve the reranking input contract; enrich evidence after reranking.
             payload = [{"title": row["title"], "content": by_id[row["chunk_id"]]["content"],
                         "document_id": row["document_id"], "chunk_id": row["chunk_id"],
                         "rrf_score": row["rrf_score"], "rank": row["rank"]} for row in pool]
@@ -521,6 +513,4 @@ class HybridRetriever:
         result.retrieval_mode = mode
         result.candidate_count = len(pool)
         result.retrieval_timings = retrieval_timings
-        if False:  # no unscoped secondary cache
-            self._cache[key] = (time.monotonic() + self.cache_ttl, result)
         return result

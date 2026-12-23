@@ -6,6 +6,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        MODELDESK_UID: ${MODELDESK_UID:-1000}
+        MODELDESK_GID: ${MODELDESK_GID:-1000}
     command:
     - python
     - -m
@@ -23,10 +26,17 @@ services:
       ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
       MODELDESK_INTENT_STRATEGY: ${MODELDESK_INTENT_STRATEGY:-structured}
       MODELDESK_EVIDENCE_TRACE: ${MODELDESK_EVIDENCE_TRACE:-false}
+      MODELDESK_MEMORY_TRACE: ${MODELDESK_MEMORY_TRACE:-false}
       MODELDESK_REQUEST_TIMEOUT_S: ${MODELDESK_REQUEST_TIMEOUT_S:-50}
       MODELDESK_RAG_PRELOAD: ${MODELDESK_RAG_PRELOAD:-true}
       MODELDESK_STRUCTURED_INTENT_TIMEOUT_S: ${MODELDESK_STRUCTURED_INTENT_TIMEOUT_S:-45}
       MODELDESK_INTENT_BGE_TIMEOUT_S: ${MODELDESK_INTENT_BGE_TIMEOUT_S:-8}
+      MODELDESK_AGENT_MAX_MODEL_REQUESTS: ${MODELDESK_AGENT_MAX_MODEL_REQUESTS:-3}
+      MODELDESK_LLM_TIMEOUT_S: ${MODELDESK_LLM_TIMEOUT_S:-15}
+      MODELDESK_COMPOSER_TIMEOUT_S: ${MODELDESK_COMPOSER_TIMEOUT_S:-8}
+      MODELDESK_AGENT_TOOL_TIMEOUT_S: ${MODELDESK_AGENT_TOOL_TIMEOUT_S:-30}
+      MODELDESK_HISTORY_TOKEN_BUDGET: ${MODELDESK_HISTORY_TOKEN_BUDGET:-4000}
+      MODELDESK_PROFILE_IDLE_TTL_S: ${MODELDESK_PROFILE_IDLE_TTL_S:-604800}
       REDIS_URL: redis://:${REDIS_PASSWORD:?set-REDIS_PASSWORD}@redis:6379/0
       CHROMA_HOST: chromadb
       CHROMA_PORT: '8000'
@@ -56,6 +66,7 @@ services:
     - ./data/openrouter_v21:/app/data/openrouter_v21
     - ./data/runtime:/app/data/runtime
     - ./data/eval:/app/data/eval
+    - ./data/agent_demo:/app/data/agent_demo
     - ./.cache:/home/modeldesk/.cache
     - modeldesk-app-data:/app/data/chroma_modeldesk
     healthcheck:

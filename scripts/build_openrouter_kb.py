@@ -36,6 +36,32 @@ def clean(raw):
     return '\n'.join(output).strip()
 
 
+def improve(text):
+    # Exported Mintlify accordions are plain blockquotes, not JSX: restore FAQ boundaries.
+    text = re.sub(r'(?m)^> \[accordion\] (.+)$', r'### \1', text)
+    text = re.sub(r'(?m)^> ?', '', text)
+    text = '\n'.join(x for x in text.splitlines() if 'Use this file to discover all available pages' not in x)
+    # Split oversized tables by rows, preserving the two header lines.
+    def table(match):
+        lines = match.group().strip().splitlines()
+        groups, current = [], lines[:2]
+        for row in lines[2:]:
+            if sum(map(len, current)) + len(row) > 1400 and len(current) > 2:
+                groups.append('\n'.join(current)); current = lines[:2]
+            current.append(row)
+        groups.append('\n'.join(current))
+        return '\n\n'.join(groups)+'\n'
+    text = re.sub(r'(?m)^\|.*\n\|[ :|\-]+\n(?:\|.*\n?)+', table, text)
+    # Sentence splitting outside fences; code stays atomic even if oversized.
+    result, fenced = [], False
+    for line in text.splitlines():
+        if re.match(r'^\s*(```|~~~)', line): fenced = not fenced
+        if len(line) > 1400 and not fenced and not line.startswith('|'):
+            result.extend(re.split(r'(?<=[.!?])\s+', line))
+        else: result.append(line)
+    return '\n'.join(result)
+
+
 def chunks(text, document_id, target=1500):
     """Keep fences/tables/paragraphs atomic. Oversized atomic blocks are explicit."""
     lines = text.splitlines()

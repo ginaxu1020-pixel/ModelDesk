@@ -78,6 +78,42 @@ class DemoTest(unittest.TestCase):
         self.assertNotIn("private-user", html)
         self.assertIn("private-conversation", (self.directory / "local_state.json").read_text(encoding="utf-8"))
 
+    def test_isolated_v2_requires_confirmed_service(self):
+        client = FakeClient([response()])
+        rows = demo.run_session(self.directory, ["历史问题"], "demo-account", None, client,
+                                evidence_enabled=False, evidence_dir=self.evidence, demo_namespace="a"*32)
+        self.assertEqual(rows, [])
+        self.assertEqual(client.posts, [])
+        original = client.health
+        def health():
+            result = original()
+            result["data"]["memory"] = {"version":2, "isolated_demo_supported":True,
+                                        "intent_strategy":"structured", "read_memory_available":True}
+            return result
+        client.health = health
+        rows = demo.run_session(self.directory, ["历史问题"], "demo-account", None, client,
+                                evidence_enabled=False, evidence_dir=self.evidence, demo_namespace="b"*32, resume=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(client.posts[0]["demo_memory_namespace"], "a"*32)
+
+    def test_pause_resume_reuses_session_without_reposting(self):
+        messages=['第一轮','第二轮','第三轮']
+        first=FakeClient([response(1)])
+        rows=demo.run_session(self.directory,messages,'private-user',None,first,evidence_enabled=False,max_turns=1)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(json.loads((self.directory/'session.json').read_text(encoding='utf-8'))['status'],'paused')
+        second=FakeClient([response(2),response(3)])
+        rows=demo.run_session(self.directory,messages,'private-user',None,second,evidence_enabled=False,resume=True)
+        self.assertEqual(len(rows),3)
+        self.assertEqual([p['message'] for p in second.posts],messages[1:])
+        self.assertTrue(all(p['conv_id']=='private-conversation' for p in second.posts))
+
+    def test_builtin_demo_scenarios(self):
+        self.assertEqual(len(demo.MESSAGES), 10)
+        self.assertEqual(len(demo.RECALL_MESSAGES), 6)
+        self.assertIn("Atlas-74", demo.RECALL_MESSAGES[0])
+        self.assertIn("不用查余额", demo.MESSAGES[6])
+
     def test_continuous_messages_unique_ids(self):
         client, rows = self.execute([response(1), response(2, status="partial"), response(3)], ["第一轮", "第二轮", "第三轮"])
         self.assertEqual([p["message"] for p in client.posts], ["第一轮", "第二轮", "第三轮"])
@@ -261,14 +297,18 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(turn["agent"]["reported_tool_names"], ["search_knowledge_base"])
         self.assertIsNone(turn["counts"]["tool_executions"])
 
-    def test_render_only_mock_session(self):
-        _, rows = self.execute([response()], messages=["Mock question"])
-        self.assertEqual(len(rows), 1)
+    def test_render_only_from_locally_generated_mock_session(self):
+        client, rows = self.execute([response(1), response(2)], ["第一轮", "第二轮"])
         report = self.directory / "report.html"
         original = report.read_bytes()
         again, reloaded = render_directory(self.directory)
         self.assertEqual(again.read_bytes(), original)
-        self.assertEqual(len(reloaded), 1)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(reloaded), 2)
+        self.assertEqual(len(client.posts), 2)
+        text = original.decode("utf-8")
+        self.assertNotIn("private-conversation", text)
+        self.assertNotIn("private-request-1", text)
 
 
 if __name__ == "__main__":

@@ -170,7 +170,8 @@ def observe_request(method):
         enabled = os.getenv('MODELDESK_EVIDENCE_TRACE', 'false').lower() in {'1', 'true', 'yes', 'on'}
         if not enabled or _current.get() is not None:
             return await method(self, req, *args, **kwargs)
-        if req.user_id != 'demo-account':
+        from core.access import trace_demo_user
+        if not trace_demo_user(req.user_id):
             req.evidence_observation = {'status': 'unavailable', 'reason': 'controlled_demo_only'}
             return await method(self, req, *args, **kwargs)
         try:
@@ -187,6 +188,11 @@ def observe_request(method):
             if classified is not None:
                 emit('classification_summary', strategy=classified.intent_strategy,
                     source=classified.classification_source, primary=classified.intent.value,
+                    protocol_version=getattr(classified, 'protocol_version', None),
+                    classification_status=getattr(classified, 'classification_status', None),
+                    clarification_required=getattr(classified, 'clarification_required', False),
+                    effective_active_intents=getattr(req, 'effective_intents', None),
+                    routing_reason=result.routing_reason,
                     model_calls=classified.model_calls, usage=classified.usage, cache_hit=classified.cache_hit,
                     latency_ms=classified.latency_ms)
             return result
@@ -238,7 +244,9 @@ def model_start(stage, kwargs):
             if isinstance(block, dict) and block.get('type') == 'tool_result':
                 evidence.append({'tool_use_id': block.get('tool_use_id'),
                     'content': blob(block.get('content')), 'is_error': block.get('is_error')})
-    emit('model_input', stage=stage, call_id=call_id, evidence=evidence)
+    emit('model_input', stage=stage, call_id=call_id, evidence=evidence,
+         tool_names=[tool['name'] for tool in kwargs.get('tools', []) if isinstance(tool, dict) and isinstance(tool.get('name'), str)],
+         tool_choice=kwargs.get('tool_choice', 'provider_default'))
     return call_id
 
 

@@ -25,17 +25,24 @@ async def create_message(client: Any, *, stage: str = "unspecified", **kwargs: A
     from core.context_observation import summarize_request
     context_stats = summarize_request(kwargs)
     from core import evidence_trace as evidence
+    from core import memory_trace
+    memory_call = None
     try:
         call_id = evidence.model_start(stage, kwargs)
     except Exception:
         call_id = None
     try:
         from core.deadline import wait
-        response = await wait(lambda: client.messages.create(**kwargs), stage=stage)
+        async def invoke():
+            nonlocal memory_call
+            memory_call = memory_trace.model_start(stage, kwargs)
+            return await client.messages.create(**kwargs)
+        response = await wait(invoke, stage=stage)
         status = "success"
         return response
     finally:
         record_llm_call(stage, kwargs.get("model", "unknown"), started, status, response, context_stats=context_stats)
+        memory_trace.model_end(stage, memory_call, status, response, (time.monotonic()-started)*1000)
         try:
             evidence.model_end(stage, call_id, status, response, (time.monotonic()-started)*1000)
         except Exception:

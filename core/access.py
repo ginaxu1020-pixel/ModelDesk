@@ -3,6 +3,21 @@ import hashlib
 import hmac
 import json
 import os
+import re
+
+
+def isolated_demo_user(namespace):
+    if not re.fullmatch(r"[a-f0-9]{32}", namespace):
+        raise ValueError("invalid_demo_namespace")
+    return "demo-account:memory-v2:" + namespace
+
+
+def is_isolated_demo_user(user_id):
+    return isinstance(user_id, str) and bool(re.fullmatch(r"demo-account:memory-v2:[a-f0-9]{32}", user_id))
+
+
+def trace_demo_user(user_id):
+    return user_id == "demo-account" or is_isolated_demo_user(user_id)
 
 
 def identity(authorization):

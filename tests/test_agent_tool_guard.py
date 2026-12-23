@@ -37,3 +37,14 @@ def test_timeout_does_not_accumulate_work():
         assert len(calls)==1
         gate.set();await asyncio.sleep(0);await asyncio.sleep(0)
     asyncio.run(run())
+
+
+def test_read_memory_guard_failure_has_no_verified_match():
+    async def run():
+        async def handler(req, args):
+            raise ConnectionError("offline backend failure")
+        result = await AgentToolGuard().execute(SimpleNamespace(name='read_memory', handler=handler), None, {})
+        assert not result['success'] and not result['matched'] and not result['results']
+        assert result['retrieval_status'] == 'failed' and result['deduplicated_count'] == 0
+        assert result['degraded'] and result['failure_type'] == 'connection'
+    asyncio.run(run())

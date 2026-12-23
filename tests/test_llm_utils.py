@@ -21,7 +21,7 @@ def model_response(content, stop_reason="end_turn"):
 
 @pytest.mark.parametrize("task", [
     "intent", "rewrite", "rerank", "agent", "composer", "judge",
-    "profile", "compress", "merge_summary",
+    "compress",
 ])
 def test_deepseek_bounded_tasks_do_not_spend_answer_budget_on_thinking(task):
     """Emulate the live failure at the HTTP boundary, including tool follow-ups."""
@@ -32,7 +32,7 @@ def test_deepseek_bounded_tasks_do_not_spend_answer_budget_on_thinking(task):
             "rewrite": '["退款到账时间"]',
             "rerank": '[2,0,1]',
             "judge": '{"relevance":0.9,"accuracy":0.9,"completeness":0.9,"helpfulness":0.9}',
-            "profile": '{"preferences":[],"entities":{}}',
+            "compress": '{"rolling_summary":"处理完成","episode_updates":[]}',
         }.get(task, "处理完成")
 
         def handle(request):
@@ -83,27 +83,18 @@ def test_deepseek_bounded_tasks_do_not_spend_answer_budget_on_thinking(task):
                 from memory.conversation_memory import MemoryManager
                 memory = MemoryManager.__new__(MemoryManager)
                 memory._client, memory._model = client, "deepseek-v4-pro"
-                if task == "profile":
-                    memory._get_working_memory = AsyncMock(return_value=[SimpleNamespace(role=SimpleNamespace(value="user"), content="退款")])
-                    memory._get_profile = AsyncMock(return_value={})
-                    memory._profile = SimpleNamespace(upsert=Mock())
-                    await memory._update_profile("u", "c")
-                    memory._profile.upsert.assert_called_once()
-                    assert json.loads(memory._profile.upsert.call_args.kwargs["documents"][0]) == json.loads(text)
-                elif task == "merge_summary":
-                    assert await memory._merge_summary("旧摘要", "新摘要") == text
-                else:
-                    import fakeredis.aioredis
-                    snapshot = [json.dumps({"role":"user", "content":"退款", "ts":"2026-10-25T12:00:00"})] * memory.COMPRESS_AT
-                    memory._redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-                    await memory._redis.lpush(memory._wm_key("u", "c"), *snapshot)
-                    memory._store_episodic = AsyncMock()
-                    await memory._compress("u", "c")
-                    memory._store_episodic.assert_awaited_once()
-                    assert memory._store_episodic.call_args.args[-1] == text
-                    assert await memory._redis.llen(memory._wm_key("u", "c")) == 5
-                    assert await memory._redis.get(memory._summary_key("u", "c")) == text
-                    await memory._redis.aclose()
+                import fakeredis.aioredis
+                snapshot = [json.dumps({"role":"user" if i%2==0 else "assistant", "content":"退款",
+                    "ts":"2026-10-25T12:00:00", "metadata":{"turn": i//2+1}}) for i in range(memory.COMPRESS_AT*2)]
+                memory._redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+                await memory._redis.lpush(memory._wm_key("u", "c"), *snapshot)
+                memory._store_episodic = AsyncMock()
+                await memory._compress("u", "c")
+                memory._store_episodic.assert_awaited_once()
+                assert await memory._redis.llen(memory._wm_key("u", "c")) == 8
+                assert await memory._redis.get(memory._summary_key("u", "c")) == "处理完成"
+                assert len(requests) == 1
+                await memory._redis.aclose()
             assert requests and all(body["thinking"] == {"type": "disabled"} for body in requests)
     asyncio.run(run())
 

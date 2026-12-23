@@ -10,8 +10,8 @@ def tokenizer():
     from transformers import AutoTokenizer
     from core.embedding_service import local_config
     config = local_config().canonical()
-    return AutoTokenizer.from_pretrained(config.model, revision=config.revision,
-        cache_dir=config.cache_folder,local_files_only=True)
+    return AutoTokenizer.from_pretrained(config.model, cache_dir=config.cache_folder,
+        revision=config.revision, local_files_only=True)
 
 
 def summarize_request(kwargs):

@@ -225,6 +225,9 @@ def section_tools(turn):
                 "业务状态": business, "Trace success": tool.get("success"),
                 "Trace result_success": "null（未声明）" if "result_success" in tool and tool["result_success"] is None else tool.get("result_success")}
         meta.update({key: tool[key] for key in ("cached", "cache_hit", "reranked", "reused", "timeout", "circuit_state", "failure_type", "degraded", "fallback_reason", "singleflight_shared", "retrieval_executions") if key in tool})
+        if tool.get("tool_name") == "read_memory" and "retrieval_status" in tool:
+            meta.update({"检索状态": tool.get("retrieval_status"), "有效匹配（去重前）": tool.get("matched"),
+                         "上下文去重数": tool.get("deduplicated_count"), "新增结果数": tool.get("new_result_count")})
         links = items(tool.get("input_links"))
         association = ("已关联后续模型输入：" + "、".join(f"{x.get('call_id')}（is_error={value_text(x.get('is_error'))}）" for x in links)) if links else "未确认该结果进入后续模型输入"
         content = pairs(meta) + f'<p class="note">{h(association)}</p>' + collapsible("脱敏参数", json_preview(tool.get("parameters"))) + collapsible("脱敏工具结果（RAG 正文见检索区）", json_preview(tool.get("result")))
@@ -248,7 +251,7 @@ def section_loop(turn):
             related = [t for t in items(turn.get("tools")) if t.get("agent_type") == role and t.get("model_round") == call.get("model_round") and t.get("seq") is not None and call["seq"] < t["seq"] < next_seq]
             names = [t["alias"] + " " + value_text(t.get("tool_name")) for t in related]
             buttons = "".join(f'<button type="button" class="tool-jump" data-tool="tool-{turn["ordinal"]}-{h(alias)}">查看 {h(alias)}</button>' for alias in dict.fromkeys([t["alias"] for t in related] + items(call.get("input_tools"))))
-            body.append(f'<div class="event-card"><h4>模型轮次 {shown(call.get("model_round"))} · {shown(call.get("call_id"))}</h4>' + pairs({"记录序号": call.get("seq"), "阶段": call.get("stage"), "阶段已报告模型": call.get("model"), "状态": call.get("status"), "耗时 ms": call.get("latency_ms"), "停止原因": call.get("stop_reason"), "本轮工具（同角色、同轮次、事件边界）": names, "实际输入中关联的工具": call.get("input_tools"), **mapping(call.get("usage"))}) + buttons + '</div>')
+            body.append(f'<div class="event-card"><h4>模型轮次 {shown(call.get("model_round"))} · {shown(call.get("call_id"))}</h4>' + pairs({"记录序号": call.get("seq"), "阶段": call.get("stage"), "阶段已报告模型": call.get("model"), "状态": call.get("status"), "耗时 ms": call.get("latency_ms"), "停止原因": call.get("stop_reason"), "模型收到的工具定义": call.get("tool_names"), "工具选择策略": call.get("tool_choice"), "本轮工具（同角色、同轮次、事件边界）": names, "实际输入中关联的工具": call.get("input_tools"), **mapping(call.get("usage"))}) + buttons + '</div>')
         for loop in [l for l in loops if l.get("agent_type") == role]:
             body.append('<div class="event-card"><h4>Agent Loop 控制统计</h4>' + pairs(loop) + '</div>')
         for answer in [a for a in items(turn.get("agent_answers")) if a.get("agent_type") == role]:
@@ -315,12 +318,207 @@ def section_performance(turn):
     return pairs({"HTTP 状态码": turn.get("http_status"), "HTTP 客户端 ms": turn.get("http_ms"), "服务端 ms": turn.get("server_ms"), "后端 retryable": turn.get("retryable"), "业务错误代码": turn.get("error_code"), "逻辑模型调用": performance.get("count"), **mapping(performance.get("tokens")), **mapping(turn.get("counts"))}) + f'<p class="note">供应商 usage 字段覆盖：{h(coverage_text(performance))}。缓存读取与输入字段分别统计；并行模型耗时不可累加为墙钟时间。</p>' + pairs(mapping(performance.get("stages_ms"))) + pairs(mapping(turn.get("deadline"))) + model_table(items(performance.get("calls")))
 
 
+MEMORY_SOURCES = {'working_history': '工作记忆', 'summary': '会话摘要', 'episodic': '情景记忆',
+                  'profile': '用户画像', 'role_state': '角色动态意图及实体', 'current_user': '当前用户消息',
+                  'tool_result': '工具结果', 'skill': 'Skills', 'agent_answer': '独立 Agent 输出'}
+BACKGROUND_STATUS = {'unrecorded': '未记录', 'not_triggered': '未触发', 'pending': '待观测 / pending',
+                     'submitted': '已提交 / pending', 'running': '执行中 / pending',
+                     'complete': '已完成（各阶段状态见下）', 'partial': '部分失败',
+                     'skipped': '跳过', 'failed': '失败'}
+
+
+def memory_events(turn, kind='request', event=None):
+    record = mapping(mapping(turn.get('memory_details')).get(kind))
+    return [e for e in items(record.get('events')) if event is None or e.get('event') == event]
+
+
+def latest_memory(turn, event, kind='request'):
+    rows = memory_events(turn, kind, event)
+    return rows[-1] if rows else {}
+
+
+def source_cell(call, source):
+    parts = [p for p in items(call.get('sources')) if p.get('source') == source]
+    if not parts:
+        return '无已确认来源'
+    indices = sorted({i for p in parts for i in items(p.get('indices'))})
+    ranks = sorted({i for p in parts for i in items(p.get('ranks'))})
+    suffix = f' · 消息 {indices}' if indices else f' · 召回排名 {ranks}' if ranks else ''
+    return f"{sum(p.get('chars', 0) or 0 for p in parts)} 字符 / ≈{sum(p.get('estimated_tokens', 0) or 0 for p in parts)} Token{suffix}"
+
+
+def change_panel(event):
+    out = ''
+    for key in ('state_diff', 'entity_diff', 'diff'):
+        diff = mapping(event.get(key))
+        if diff:
+            out += f'<h4>{h(key)}</h4>'
+            for action, color, description in (('added', '#177245', '新增'), ('changed', '#946200', '修改'),
+                                               ('removed', '#b42318', '删除'), ('inherited', '#526173', '继承')):
+                if action in diff:
+                    out += f'<p style="color:{color}">{h(description)}</p>' + json_preview(diff[action])
+    return out
+
+
+def section_memory(turn):
+    info = mapping(turn.get('memory_details'))
+    read = latest_memory(turn, 'memory_read')
+    if not memory_events(turn):
+        return pairs({'实际历史消息数量': None, '历史摘要': None, '情景记忆': None,
+                      '用户画像': None, '后端任务状态': None}) + '<p class="note">未记录（旧版报告或观测未启用/不可用）。</p>'
+    working, summary, episodic = (mapping(read.get(k)) for k in ('working', 'summary', 'episodic'))
+    search = next((e for e in memory_events(turn, event='episodic_search')
+                   if e.get('purpose', 'initial') == 'initial'), {})
+    request = mapping(info.get('request'))
+    before = pairs({'记忆读取观测': '已记录' if read else '未记录',
+                    '读取消息数': working.get('read_count'), 'Redis 实际总量': working.get('total_count'),
+                    '读取上限': working.get('read_limit'), '顺序': working.get('order'),
+                    '摘要存在': summary.get('exists'), '情景记忆选中数': episodic.get('count'),
+                    '画像读取状态': latest_memory(turn, 'profile_read').get('status'),
+                    '旧画像文档解析状态（适用时）': latest_memory(turn, 'profile_parse').get('status'),
+                    '记录丢弃数': request.get('dropped'), '截断计数': request.get('truncated'),
+                    '刷新状态': info.get('refresh_status')})
+    before += collapsible('历史消息（实际读取，含顺序及时间）', json_preview(working.get('rows')))
+    before += collapsible('会话摘要', json_preview(summary))
+    before += collapsible('情景记忆（实际 Query、召回、距离及去重）', json_preview(search or episodic))
+    before += collapsible('用户画像 JSON', json_preview(read.get('profile')))
+    before += collapsible('请求前任务及实体状态 JSON', json_preview(read.get('state')))
+
+    calls = memory_events(turn, event='model_input')
+    stages = list(dict.fromkeys(c.get('stage') for c in calls))
+    selected = latest_memory(turn, 'context_selected')
+    selected_parts = {p.get('source'): p for p in items(selected.get('parts'))}
+    read_cells = {'working_history': working.get('read_count'), 'summary': summary.get('chars'),
+                  'episodic': episodic.get('count'), 'profile': read.get('profile'), 'role_state': read.get('state')}
+    rows = []
+    for source, label in MEMORY_SOURCES.items():
+        cells = []
+        for stage in stages:
+            stage_calls = [c for c in calls if c.get('stage') == stage]
+            cells.append('；'.join(f"调用 {c.get('call')}: {source_cell(c, source)}" for c in stage_calls))
+        rows.append([label, read_cells.get(source), source_cell({'sources': [selected_parts[source]]}, source)
+                     if source in selected_parts else None, *cells])
+    construction = '<p class="note">实际 SDK 请求按内容指纹关联。字符及 Token 为动态来源估算；角色固定指令不展示。缺失或未匹配的来源不能视为已注入。相同历史在分类 Prompt 两种表示中可重复出现。</p>'
+    construction += table(('记忆来源', '实际读取（数量/字符/JSON）', '上下文构建选中', *stages), rows)
+    index_set = {i for p in items(selected.get('parts')) if p.get('source') == 'working_history' for i in items(p.get('indices'))}
+    construction += pairs({'选中工作记忆索引': sorted(index_set) if selected else None,
+                           '未选中工作记忆索引': [r.get('index') for r in items(working.get('rows')) if r.get('index') not in index_set] if selected else None})
+    construction += collapsible('API 提供给意图识别器的历史范围 / 状态', json_preview(latest_memory(turn, 'intent_history_selected') or None))
+    construction += collapsible('路由后状态（是否实际传入模型见请求明细）', json_preview(latest_memory(turn, 'routing_state') or None))
+    turns = latest_memory(turn, 'memory_turns')
+    if turns:
+        before += collapsible('完整轮次、归档覆盖及读取耗时', json_preview(turns))
+        construction += collapsible('默认选中轮次、可回读轮次及情景过滤', json_preview(turns))
+    coverage = latest_memory(turn, 'history_coverage')
+    if coverage:
+        construction += collapsible('实际历史范围提示（已展示、未展示及节选）', json_preview(coverage))
+    previous_tools = {}
+    usage_by_call = {e.get('call'): e for e in memory_events(turn, event='model_usage')}
+    for call in calls:
+        stage = call.get('stage')
+        tools = {p.get('tool_ref') for p in items(call.get('sources')) if p.get('source') == 'tool_result'}
+        added = sorted((tools - previous_tools.get(stage, set())) - {None})
+        previous_tools[stage] = tools
+        history_parts = [p for p in items(call.get('sources')) if p.get('source') == 'working_history']
+        indices = [i for p in history_parts for i in items(p.get('indices'))]
+        detail = pairs({'新增工具结果引用': added, '历史索引': sorted(set(indices)),
+                        '同一历史索引的重复出现次数': len(indices)-len(set(indices)),
+                        '系统字符及估算 Token（仅大小）': call.get('system_stats'),
+                        '模型收到的工具定义': call.get('tool_names'), '工具选择策略': call.get('tool_choice'),
+                        '真实供应商 usage': mapping(usage_by_call.get(call.get('call'))).get('usage')})
+        detail += json_preview(call)
+        construction += collapsible(f"{stage} · 阶段第 {call.get('stage_call', '未知')} 轮 / 请求内调用 {call.get('call')}", detail)
+
+    commit = latest_memory(turn, 'memory_commit')
+    background = mapping(info.get('background'))
+    archive_stages = {'memory.compress', 'memory.merge_summary'}
+    archive_inputs = [e for e in memory_events(turn, 'background', 'model_input') if e.get('stage') in archive_stages]
+    archive_usage = [e for e in memory_events(turn, 'background', 'model_usage') if e.get('stage') in archive_stages]
+    def archive_tokens(field):
+        values = [mapping(e.get('usage')).get(field) for e in archive_usage]
+        if (info.get('background_status') in {'complete','partial','failed','skipped'}
+                and not background.get('dropped') and len(values) == len(archive_inputs)
+                and all(isinstance(v, (int, float)) for v in values)):
+            return sum(values)
+        return None
+    update = pairs({'同步提交': commit.get('status'), '回执提交': commit.get('receipt_committed'),
+                    'Trace 提交': commit.get('trace_committed'),
+                    '画像持久化响应状态': turn.get('profile_update_status'),
+                    '已观测归档模型调用': len(archive_inputs) if background else None,
+                    '归档实际输入 Token': archive_tokens('input_tokens'),
+                    '归档实际输出 Token': archive_tokens('output_tokens'),
+                    '归档结果': latest_memory(turn, 'compression', 'background').get('status'),
+                    '归档诊断': latest_memory(turn, 'compression', 'background').get('error_code'),
+                    '后台任务状态': BACKGROUND_STATUS.get(info.get('background_status'), '未记录'),
+                    '后台观测丢弃数': background.get('dropped'), '后台观测截断数': background.get('truncated')})
+    update += '<p class="note">后台记录通过请求与任务引用关联，实际快照可能包含后续轮次数据。阶段成功须有对应写入记录。</p>'
+    update += collapsible('同步提交 · 新增消息 / 状态前后及 TTL', change_panel(commit) + json_preview(commit or None))
+    for e in memory_events(turn):
+        if e.get('event') in {'profile_update', 'profile_receipt_update', 'episodic_status', 'memory_understanding', 'intent_validation_failure'}:
+            update += collapsible(f"{e['event']} · {e.get('status', '')}", change_panel(e) + json_preview(e))
+    for e in memory_events(turn, 'background'):
+        update += collapsible(f"{e.get('event')} · {e.get('status', '')}", change_panel(e) + json_preview(e))
+    recall = memory_events(turn, event='memory_tool')
+    recall_panel = pairs({'已观测历史回读次数': len(recall) if turns or recall else None,
+                          '实际执行次数': sum(e.get('executed') is True for e in recall) if turns or recall else None})
+    for e in recall:
+        actual_calls = [c.get('call') for c in calls if any(p.get('tool_ref') == e.get('tool_ref')
+                        for p in items(c.get('sources')))]
+        result = mapping(e.get('result'))
+        retrieval = {'后续实际模型输入调用': actual_calls}
+        if 'retrieval_status' in result:
+            retrieval.update({'检索状态': result.get('retrieval_status'), '有效匹配（去重前）': result.get('matched'),
+                              '上下文去重数': result.get('deduplicated_count'),
+                              '新增结果数': len(result['results']) if isinstance(result.get('results'), list) else None})
+        elif 'matched' in result:
+            retrieval['旧协议 matched（去重后是否有新增结果）'] = result['matched']
+        recall_panel += collapsible(f"{e.get('agent')} · 模型轮次 {e.get('model_round')}",
+                                    pairs(retrieval) + json_preview(e))
+    for e in memory_events(turn, event='episodic_search'):
+        if e.get('purpose') == 'read_memory':
+            recall_panel += collapsible('主动情景检索候选及距离', json_preview(e))
+    return collapsible('A · 记忆读取 Memory Read', before, opened=True) + collapsible(
+        'B · 上下文构建 Context Construction', construction) + collapsible(
+        'C · Agent 主动历史回读', recall_panel) + collapsible('D · 记忆写入 Memory Update', update)
+
+
+def memory_summary(rows):
+    output = []
+    for turn in rows:
+        read = latest_memory(turn, 'memory_read')
+        calls = [c for c in memory_events(turn, event='model_input') if str(c.get('stage')).startswith('agent.')]
+        actual = sorted({i for c in calls for p in items(c.get('sources'))
+                         if p.get('source') == 'working_history' for i in items(p.get('indices'))})
+        count = mapping(read.get('working')).get('read_count')
+        actual_count = len(actual) if actual or (calls and count == 0) else None
+        commit = latest_memory(turn, 'memory_commit')
+        turns = latest_memory(turn, 'memory_turns')
+        recalled = memory_events(turn, event='memory_tool')
+        bg = mapping(mapping(turn.get('memory_details')).get('background'))
+        archive_calls = [e for e in memory_events(turn, 'background', 'model_input')
+                         if e.get('stage') in {'memory.compress', 'memory.merge_summary'}]
+        output.append([turn['ordinal'], count, actual_count,
+                       turns.get('count'), len(items(turns.get('selected'))) if turns else None,
+                       len(items(turns.get('available'))) if turns else None,
+                       sum(e.get('executed') is True for e in recalled) if turns or recalled else None,
+                       mapping(read.get('episodic')).get('count'), mapping(read.get('summary')).get('exists'),
+                       len(archive_calls) if bg else None,
+                       (latest_memory(turn, 'profile_update') or latest_memory(turn, 'profile_update', 'background')).get('status'),
+                       mapping(turn.get('intent')).get('primary_intent'), mapping(commit.get('state_after')).get('intent_tasks'),
+                       BACKGROUND_STATUS.get(mapping(turn.get('memory_details')).get('background_status'), '未记录')])
+    return table(('轮次', '读取消息', '实际 Agent 注入消息（唯一索引）',
+                  '读取完整轮次', '默认注入轮次', '可回读轮次', '主动回读实际执行',
+                  '情景记忆数', '读取摘要存在', '归档模型调用', '画像更新',
+                  '主意图', '提交任务状态', '后台任务'), output)
+
+
 def detail_panel(turn):
     i = turn["ordinal"]
     memory_ms = mapping(mapping(turn.get("performance")).get("stages_ms")).get("memory_read")
     memory = pairs({"轮次": i, "会话": turn.get("session_alias"), "沿用本次会话": turn.get("same_session"), "记忆读取耗时 ms": memory_ms,
                     "记忆读取状态": "完成该阶段（已返回回答）" if memory_ms is not None and turn.get("status") in ("success", "partial") else None,
-                    "实际历史消息数量": None, "历史摘要": None, "情景记忆": None, "用户画像": None, "后端任务状态": None})
+                    })
+    memory += section_memory(turn)
     memory += '<p class="note">未捕获的记忆字段保持不可观测。新 conv_id 不会清除同 user_id 的跨会话情景及画像。</p>'
     intent = pairs(mapping(turn.get("intent")))
     if turn.get("comparison"):
@@ -377,6 +575,7 @@ def report_html(meta, rows):
 <main><section class="overview"><div class="overview-heading"><h2>会话概览</h2><span class="chip">{h(session_status)}</span></div><p class="notice">{h(notice)}</p><div class="metrics">{cards}</div><p class="muted">HTTP累计为请求客户端耗时之和，服务端累计为返回字段之和。总实际耗时包含观测和保存；历史示例没有新的运行耗时。Token各字段独立统计。{'Usage存在缺失，合计仅为已观测值。' if incomplete else '当前列表中的可用调用 usage 见各轮详情。'} 工具执行数采用 Agent Loop 控制计数，RAG 次数为记录到的工具调用；后台维护与SDK内部重试不计入前台逻辑次数。</p>{collapsible('服务检查记录', pairs(health))}</section>
 <div class="workspace"><aside class="navigation"><div class="panel-heading"><h2>对话轮次</h2><span>{len(rows)}</span></div>{nav or '<p class="muted">无已发送轮次</p>'}</aside><section class="conversation"><div class="panel-heading"><h2>连续对话</h2><span>{'按历史场景顺序，跨会话已标注' if historical else '按真实发送顺序'}</span></div>{''.join(conversation_card(r) for r in rows) or '<div class="empty">未取得任何对话轮次，请查看服务检查。</div>'}</section><aside class="inspector"><div class="panel-heading"><h2>执行详情</h2><button type="button" id="wide-toggle" aria-expanded="false">展开</button></div>{''.join(detail_panel(r) for r in rows) or '<p class="muted">暂无详情</p>'}</aside></div>
 <section class="summary"><h2>跨轮次统计</h2><p class="muted">仅展示已保存的实际数据。缺失值不视为零；不同会话标识见对话卡片。</p>{table(('轮次','主意图','主 Agent','辅助 Agent','模型调用','工具执行','RAG','输入 Token','输出 Token','缓存读取','HTTP ms','状态'), summary_rows)}{chart(rows) if rows else ''}</section></main><button id="back-top" class="back-top" type="button">↑ 返回顶部</button>'''
+    body = body.replace('</main>', '<section class="summary"><h2>跨轮次记忆变化</h2>' + memory_summary(rows) + '</section></main>', 1)
     return TEMPLATE.read_text(encoding="utf-8").replace("<!-- REPORT_CONTENT -->", body, 1)
 
 

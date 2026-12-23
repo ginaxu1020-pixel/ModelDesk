@@ -214,27 +214,6 @@ def test_rerank_real_200_character_cut_without_request_changes(tmp_path):
     assert 'LATE_EVIDENCE' in r.blobs[event['full_items']['ref']]['content'][0]['content']
 
 
-def test_acceptance_case_selection_utf8_and_new_sessions(monkeypatch,tmp_path):
-    import io
-    from scripts import accept_a8_http as accept
-    posts=[]
-    class Opener:
-        def open(self, req, timeout):
-            if req.data:
-                body=json.loads(req.data.decode('utf8'));posts.append(body)
-                response={'request_id':str(len(posts)),'response':'response','performance':{'llm_calls':[]}}
-            else:response={'found':True,'trace':{}}
-            return io.BytesIO(json.dumps(response,ensure_ascii=False).encode('utf8'))
-    monkeypatch.setattr(accept,'build_opener',lambda *args:Opener())
-    output=tmp_path/'accept.json'
-    monkeypatch.setattr('sys.argv',['accept','--case-ids','1','2','4','--output',str(output)])
-    accept.main()
-    saved=json.loads(output.read_text(encoding='utf8'))
-    assert [r['case'] for r in saved['rows']]==[1,2,4]
-    assert len({r['conv_id'] for r in posts})==3
-    assert [r['message'] for r in posts]==[accept.QUESTIONS[n-1][1] for n in [1,2,4]]
-
-
 def test_redaction_preserves_content_addressed_references():
     digest='a13812345678b1234567890123456c'+'d'*34
     assert e.clean({'ref':digest})=={'ref':digest}

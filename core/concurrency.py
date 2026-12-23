@@ -1,4 +1,4 @@
-"""请求串行化与有界后台画像更新。"""
+"""请求串行化与有界后台记忆维护。"""
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -72,13 +72,14 @@ async def redis_lease(client, key, wait_s=30, lease_s=120):
             logger.warning("释放会话锁失败: %s", type(ex).__name__)
 
 
-class ProfileUpdater:
-    """固定 worker 数量；同一用户的待处理更新合并为最新会话。"""
+class MemoryMaintenanceWorker:
+    """固定 worker 数量；合并同一会话的归档和清理任务，其他会话保留。"""
     def __init__(self, memory, workers=4, max_pending=256):
         self._memory = memory
         self._worker_count = max(1, workers)
         self._queue = asyncio.Queue(maxsize=max_pending)
         self._pending = {}
+        self._observations = {}
         self._scheduled = set()
         self._tasks = []
         self._closed = False
@@ -87,33 +88,54 @@ class ProfileUpdater:
         self._tasks = [asyncio.create_task(self._worker()) for _ in range(self._worker_count)]
 
     def submit(self, user_id, conv_id):
+        from core import memory_trace
+        job = memory_trace.background_job() if memory_trace.enabled(user_id) else None
         if self._closed:
+            memory_trace.job_status(job, 'skipped', 'updater_closed')
             return False
-        if user_id not in self._scheduled:
+        key = (user_id, conv_id)
+        if key not in self._scheduled:
             try:
-                self._queue.put_nowait(user_id)
+                self._queue.put_nowait(key)
             except asyncio.QueueFull:
-                logger.warning("画像更新队列已满，本次跳过")
+                logger.warning("记忆维护队列已满，本次跳过")
+                memory_trace.job_status(job, 'skipped', 'queue_full')
                 return False
-            self._scheduled.add(user_id)
-        self._pending[user_id] = conv_id
+            self._scheduled.add(key)
+        self._pending[key] = conv_id
+        previous = self._observations.pop(key, None)
+        memory_trace.job_status(previous, 'skipped', 'superseded_by_later_submission')
+        if job is not None:
+            self._observations[key] = job
+            memory_trace.job_status(job, 'submitted')
         return True
 
     async def _worker(self):
+        from core import memory_trace
         while not self._closed:
-            user_id = await self._queue.get()
+            key = await self._queue.get()
+            user_id, _ = key
             try:
-                while user_id in self._pending and not self._closed:
-                    conv_id = self._pending.pop(user_id)
-                    try:
-                        await (self._memory.maintain(user_id, conv_id) if hasattr(self._memory, "maintain") else self._memory.update_profile(user_id, conv_id))
-                    except Exception as ex:
-                        logger.warning("后台画像更新失败: %s", type(ex).__name__)
+                while key in self._pending and not self._closed:
+                    conv_id = self._pending.pop(key)
+                    job = self._observations.pop(key, None)
+                    with memory_trace.background_scope(job):
+                        memory_trace.job_status(job, 'running')
+                        try:
+                            await (self._memory.maintain(user_id, conv_id) if hasattr(self._memory, "maintain") else self._memory.update_profile(user_id, conv_id))
+                            memory_trace.job_status(job, 'complete')
+                        except asyncio.CancelledError:
+                            memory_trace.job_status(job, 'failed', 'cancelled')
+                            raise
+                        except Exception as ex:
+                            memory_trace.job_status(job, 'failed', type(ex).__name__)
+                            logger.warning("后台记忆维护失败: %s", type(ex).__name__)
             finally:
-                self._scheduled.discard(user_id)
+                self._scheduled.discard(key)
                 self._queue.task_done()
 
     async def close(self):
+        from core import memory_trace
         self._closed = True
         for task in self._tasks:
             task.cancel()
@@ -122,5 +144,12 @@ class ProfileUpdater:
             self._queue.get_nowait()
             self._queue.task_done()
         self._pending.clear()
+        for job in self._observations.values():
+            memory_trace.job_status(job, 'skipped', 'shutdown_before_start')
+        self._observations.clear()
         self._scheduled.clear()
         self._tasks.clear()
+
+
+# Compatible with callers using the previous class name.
+ProfileUpdater = MemoryMaintenanceWorker

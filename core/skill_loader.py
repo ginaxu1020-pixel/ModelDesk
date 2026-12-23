@@ -141,6 +141,8 @@ class SkillManager:
             if len(block) > remaining:
                 block = block[:remaining].rstrip() + "\n..."
             blocks.append(block)
+            from core import memory_trace
+            memory_trace.skill(skill.name, block)
             from core import evidence_trace as evidence
             if evidence.active():
                 evidence.emit('skill_injected', name=skill.name,

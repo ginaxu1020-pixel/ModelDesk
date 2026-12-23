@@ -1,16 +1,4 @@
-"""
-亮点：利用 Monitor 监控 Agent 在线表现
-
-核心问题：如何利用 Monitor 监控 Agent 的在线表现？
-
-本模块的答案：
-  1. 实时采集 —— 每隔 N 秒从 Orchestrator 和 ToolManager 拉取最新统计
-  2. 异常检测 —— Z-score 统计方法，自动发现指标突变
-  3. 路由反馈 —— 将 Agent 成功率/延迟写回 Orchestrator，
-     Orchestrator 的 _best_agent() 会据此动态调整路由权重
-  4. 优化建议 —— 基于规则生成可操作的优化建议（不是空话）
-  5. 告警 —— 超阈值时打日志 + 可选 Webhook
-"""
+"""收集 Agent 与工具运行统计，检测指标异常，更新路由惩罚并提供告警。"""
 import asyncio
 import logging
 import statistics
@@ -99,15 +87,8 @@ class AnomalyDetector:
 # ── 性能监控器 ────────────────────────────────────────────────────────────────
 
 class PerformanceMonitor:
-    """
-    Agent 在线表现监控。
-
-    与 Orchestrator 的联动：
-      Monitor 采集 → 发现某 Agent 成功率下降 →
-      Orchestrator.get_stats() 中该 Agent 的 routing_score 自动降低 →
-      _best_agent() 路由时自动绕开该 Agent
-
-    这就是"利用 Monitor 监控在线表现"的闭环。
+    """定期采集执行统计，依据近期成功率与耗时计算路由惩罚。
+    编排器将惩罚用于实例选择及冷却控制。
     """
 
     # 告警阈值
@@ -295,17 +276,14 @@ class PerformanceMonitor:
                 asyncio.create_task(self._send_webhook(alert))
 
     def _generate_routing_suggestions(self, agent_stats: Dict[str, Any]) -> None:
-        """
-        基于 Agent 在线表现生成路由优化建议。
-        这是 Monitor → Orchestrator 反馈闭环的体现。
-        """
+        """根据 Agent 执行统计生成诊断建议。"""
         for agent_key, s in agent_stats.items():
             if s["success_rate"] < 0.85 and s["total"] > 10:
                 self._add_suggestion(Suggestion(
                     title=f"Agent {agent_key} 成功率偏低",
                     detail=f"成功率 {s['success_rate']:.1%}，路由评分 {s['routing_score']:.3f}",
                     action=(
-                        "Orchestrator 的 _best_agent() 已自动降低该 Agent 的路由权重。\n"
+                        "监控惩罚会影响实例路由评分及可用性。\n"
                         "建议：1. 检查 system_prompt 是否需要优化\n"
                         "      2. 检查该类型问题的复杂度是否超出 Agent 能力\n"
                         "      3. 考虑增加同类型 Agent 实例"

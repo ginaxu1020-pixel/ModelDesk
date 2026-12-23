@@ -1,6 +1,8 @@
 # ModelDesk standalone CPU image.
 FROM python:3.12-slim
 WORKDIR /app
+ARG MODELDESK_UID=1000
+ARG MODELDESK_GID=1000
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -19,6 +21,8 @@ COPY requirements.txt requirements-hybrid.txt ./
 RUN pip install torch==2.5.1+cpu --index-url https://download.pytorch.org/whl/cpu && \
     pip install -r requirements.txt -r requirements-hybrid.txt && pip check
 
+# Public deployment inputs are also used by the runtime fingerprint.
+COPY Dockerfile docker-compose.yml .env.example ./
 COPY api/ api/
 COPY agents/ agents/
 COPY core/ core/
@@ -32,6 +36,10 @@ COPY scripts/ scripts/
 COPY data/mock_business.json data/mock_business.json
 COPY data/openrouter_sources.json data/openrouter_sources.json
 COPY data/knowledge/ data/knowledge/
-RUN mkdir -p /home/modeldesk/.cache /app/data/runtime /app/data/openrouter_v21 /app/data/eval /app/data/chroma_modeldesk
+RUN groupadd --gid "$MODELDESK_GID" modeldesk && \
+    useradd --uid "$MODELDESK_UID" --gid "$MODELDESK_GID" --home-dir /home/modeldesk --create-home --no-log-init modeldesk && \
+    mkdir -p /home/modeldesk/.cache /app/data/runtime /app/data/openrouter_v21 /app/data/eval /app/data/agent_demo /app/data/chroma_modeldesk && \
+    chown -R modeldesk:modeldesk /home/modeldesk /app/data
+USER modeldesk
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

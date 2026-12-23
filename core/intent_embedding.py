@@ -1,4 +1,4 @@
-"""意图匹配专用免费 BGE-M3 客户端；整次匹配在同一向量空间内完成。"""
+"""意图向量匹配，支持共享本地 BGE-M3、可选远程向量及本地 n-gram。"""
 import asyncio
 import hashlib
 import json

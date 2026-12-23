@@ -13,12 +13,15 @@ from core.redaction import redact as credential_redact
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 TOOL_FLAGS = ("success", "result_success", "latency_ms", "cached", "cache_hit", "reranked", "reused", "timeout",
-              "circuit_state", "failure_type", "degraded", "fallback_reason", "singleflight_shared", "retrieval_executions")
+              "circuit_state", "failure_type", "degraded", "fallback_reason", "singleflight_shared", "retrieval_executions",
+              "retrieval_status", "matched", "deduplicated_count", "new_result_count")
 LOOP_FIELDS = ("agent_type", "model_requests", "tool_requests", "tool_executions", "duplicate_reuses", "final_only",
                "termination_reason", "elapsed_ms", "input_tokens", "output_tokens", "usage_reported_calls")
 INTENT_FIELDS = ("intent_strategy", "primary_intent", "secondary_intents", "context_intents", "negated_intents", "confidence",
                  "structured_valid", "classification_source", "cache_hit", "fallback", "fallback_reason", "fallback_attempts",
-                 "embedding_source", "urgency", "latency_ms", "model_calls", "blocked_roles")
+                 "embedding_source", "urgency", "latency_ms", "model_calls", "blocked_roles", "protocol_version",
+                 "classification_status", "clarification_required", "classification_stop_reason", "validation_diagnostic",
+                 "effective_active_intents", "effective_primary_intent")
 HEX = re.compile(r"[0-9a-f]{64}")
 PRIVATE_KEY = re.compile(r"(?:^|[_ -])(?:request_id|conv_id|conversation_id|user_id|client_request_id|record_id|tool_use_id|fingerprint|sha256|prompt|system|history|authorization|cookie|exception|stacktrace|traceback)(?:$|[_ -])", re.I)
 
@@ -321,6 +324,9 @@ def parse_turn(chat, trace, evidence, *, question, ordinal, session_alias, same_
     for target, source in (("intent_strategy", "strategy"), ("classification_source", "source"), ("primary_intent", "primary"), ("cache_hit", "cache_hit"), ("latency_ms", "latency_ms"), ("model_calls", "model_calls")):
         if target not in classification and source in captured_classification:
             classification[target] = captured_classification[source]
+    for name in ('protocol_version', 'classification_status', 'clarification_required', 'effective_active_intents'):
+        if name not in classification and name in captured_classification:
+            classification[name] = captured_classification[name]
     model_input = [e for e in events if e.get("event") == "model_input"]
     model_usage = [e for e in events if e.get("event") == "model_usage"]
     evidence_tools = [e for e in events if e.get("event") == "tool_result"]
@@ -409,7 +415,7 @@ def parse_turn(chat, trace, evidence, *, question, ordinal, session_alias, same_
         matches = [u for u in model_usage if u.get("call_id") == event.get("call_id") and u.get("stage") == event.get("stage") and u["seq"] > event["seq"]]
         usage = matches[0] if len(matches) == 1 else {}
         stage_models = {c.get("model") for c in perf["calls"] if c.get("stage") == event.get("stage") and c.get("model")}
-        model_steps.append({**subset(event, ("agent_type", "model_round", "stage", "call_id", "seq", "elapsed_ms")),
+        model_steps.append({**subset(event, ("agent_type", "model_round", "stage", "call_id", "seq", "elapsed_ms", "tool_names", "tool_choice")),
                             **subset(usage, ("status", "latency_ms", "usage", "stop_reason")),
                             "model": next(iter(stage_models)) if len(stage_models) == 1 else None,
                             "input_tools": list(dict.fromkeys(associations.get(event["seq"], [])))})
@@ -447,4 +453,5 @@ def parse_turn(chat, trace, evidence, *, question, ordinal, session_alias, same_
                      "trace_status": trace_status, "evidence_status": evidence_status, "evidence_complete": mapping(evidence).get("complete"),
                      "tools": projected_tools, "loops": loops, "counts": summarize_tool_counts(trace, projected_tools, loops),
                      "performance": perf, "skills": skills, "model_steps": model_steps, "agent_answers": answers, "rag": rag,
-                     "final_links": final_links, "composer": composer, "retryable": chat.get("retryable"), "error_code": chat.get("error_code")}, all_ids)
+                     "final_links": final_links, "composer": composer, "retryable": chat.get("retryable"),
+                     "error_code": chat.get("error_code"), "profile_update_status": chat.get("profile_update_status")}, all_ids)

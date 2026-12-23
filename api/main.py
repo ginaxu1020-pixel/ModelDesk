@@ -1,9 +1,4 @@
-"""
-ModelDesk 智能客服系统 — FastAPI 入口
-
-启动时打印小熊饼干图案。
-所有核心组件在 lifespan 中初始化，通过环境变量配置。
-"""
+"""ModelDesk OpenRouter API 技术支持服务的 FastAPI 入口；核心组件由 lifespan 初始化。"""
 import asyncio
 import logging
 import os
@@ -56,7 +51,7 @@ _evaluator    = None
 _eval_orchestrator = None
 _eval_tool_manager = None
 _skill_manager = None
-_profile_updater = None
+_memory_maintenance_worker = None
 _mcp_client = None
 _startup_status = {'ready': False}
 from evaluation.jobs import EvaluationJobs
@@ -78,7 +73,7 @@ def _anthropic_cfg() -> Dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _eval_orchestrator, _eval_tool_manager, _orchestrator, _memory, _tool_manager, _hybrid_retriever, _monitor, _evaluator, _skill_manager, _profile_updater, _mcp_client
+    global _eval_orchestrator, _eval_tool_manager, _orchestrator, _memory, _tool_manager, _hybrid_retriever, _monitor, _evaluator, _skill_manager, _memory_maintenance_worker, _mcp_client
     startup_started = time.perf_counter()
     _startup_status.clear()
     _startup_status['ready'] = False
@@ -232,9 +227,9 @@ async def lifespan(app: FastAPI):
         baseline_path=os.getenv("EVAL_BASELINE_PATH", "/app/data/eval/baseline.json"),
     )
 
-    from core.concurrency import ProfileUpdater
-    _profile_updater = ProfileUpdater(_memory, workers=int(os.getenv("PROFILE_UPDATE_WORKERS", "4")))
-    _profile_updater.start()
+    from core.concurrency import MemoryMaintenanceWorker
+    _memory_maintenance_worker = MemoryMaintenanceWorker(_memory, workers=int(os.getenv("PROFILE_UPDATE_WORKERS", "4")))
+    _memory_maintenance_worker.start()
     _startup_status.update(ready=True, lifespan_ms=round((time.perf_counter()-startup_started)*1000,1),
                            module_import_ms=round(_API_MODULE_IMPORT_MS,1))
     logger.info("ModelDesk 已就绪")
@@ -244,7 +239,7 @@ async def lifespan(app: FastAPI):
         finally:
             _startup_status['ready'] = False
             await _eval_jobs.close()
-            await _profile_updater.close()
+            await _memory_maintenance_worker.close()
             await _mcp_client.close()
             await _monitor.stop()
             if _memory is not None:
@@ -254,11 +249,13 @@ async def lifespan(app: FastAPI):
 
 
 def _refresh_agent_tools():
-    from agents.tools import build_shared_rag_tools
+    from agents.tools import build_shared_rag_tools, build_memory_tool
     if _orchestrator is not None and _tool_manager is not None:
         tools = build_shared_rag_tools(_tool_manager)
         if _mcp_client is not None:
             tools.update(_mcp_client.agent_tools())
+        if _memory is not None:
+            tools["read_memory"] = build_memory_tool(_memory)
         _orchestrator.set_shared_tools(tools)
     if _eval_orchestrator is not None:
         from dataclasses import replace
@@ -328,6 +325,7 @@ class ChatRequest(BaseModel):
     client_request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     user_id:     str = "anonymous"
     conv_id:     Optional[str] = None
+    demo_memory_namespace: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class ChatResponse(BaseModel):
@@ -353,6 +351,7 @@ class ChatResponse(BaseModel):
     status: Literal["success", "partial", "failed"] = "success"
     retryable: bool = False
     error_code: Optional[str] = None
+    profile_update_status: Optional[str] = None
     performance: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -367,12 +366,27 @@ class RecentToolTracesResponse(BaseModel):
 
 
 # ── 路由 ──────────────────────────────────────────────────────────────────────
+from core.release_identity import runtime_identity
+_RUNTIME_SOURCE_HASH = runtime_identity()['runtime_sha256']
+
 @app.get("/health")
 async def health():
     if _orchestrator is None or not _startup_status.get('ready'):
         raise HTTPException(503, "服务未就绪")
+    from core import memory_trace
+    from core.structured_intent import VERSION
+    from memory.conversation_memory import ARCHIVE_PROTOCOL_VERSION
+    memory_status = {"version": getattr(_memory, "ARCHITECTURE_VERSION", None),
+        "isolated_demo_supported": True, "memory_trace_enabled": memory_trace.enabled("demo-account"),
+        "evidence_trace_enabled": os.getenv("MODELDESK_EVIDENCE_TRACE", "false").lower() in {"1", "true", "yes", "on"},
+        "intent_strategy": getattr(getattr(_orchestrator, "_intent_recognizer", None), "strategy", None),
+        "intent_protocol_version": VERSION,
+        "archive_protocol_version": ARCHIVE_PROTOCOL_VERSION,
+        "runtime_sha256": _RUNTIME_SOURCE_HASH,
+        "read_memory_available": "read_memory" in getattr(_orchestrator, "_shared_tools", {})}
     return {"status": "ok", "agents": {} if os.getenv("MODELDESK_API_TOKENS") else _orchestrator.get_stats(),
             "startup": dict(_startup_status),
+            "memory": memory_status,
             "rag": _hybrid_retriever.runtime_status() if _hybrid_retriever is not None else None}
 
 
@@ -407,11 +421,19 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
     account = getattr(http_request.state, "account", None)
     if account:
         req.user_id = account["user_id"]
+    from core.access import isolated_demo_user, is_isolated_demo_user
+    if req.demo_memory_namespace:
+        if req.user_id != "demo-account":
+            raise HTTPException(403, "仅受控演示账户允许隔离记忆实验")
+        req.user_id = isolated_demo_user(req.demo_memory_namespace)
+    elif is_isolated_demo_user(req.user_id):
+        raise HTTPException(403, "隔离演示身份由服务端分配")
     from agents.agent_orchestrator import Request as OrcReq
 
     client_id = req.client_request_id or str(uuid.uuid4())
     conv_id = req.conv_id or str(uuid.uuid5(uuid.NAMESPACE_URL, req.user_id + ":" + client_id))
     started = time.monotonic()
+    profile_version = time.time_ns()
 
     def render(reply):
         if reply.status == "failed":
@@ -421,8 +443,9 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
 
     from core.concurrency import ConversationBusyError, LeaseLostError
     from core.deadline import request_budget
+    from core import memory_trace
     try:
-        async with request_budget(), _memory.conversation(req.user_id, conv_id):
+        async with request_budget(), _memory.conversation(req.user_id, conv_id), memory_trace.request(req.user_id, client_id, conv_id) as memory_observation:
             receipt = await _memory.get_turn_receipt(req.user_id, conv_id, client_id)
             if receipt:
                 if receipt["message"] != req.message:
@@ -433,15 +456,39 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
             # 1. 读取记忆上下文
             with measure_stage("memory_read"):
                 mem_ctx = await _memory.get_context(req.user_id, conv_id, query=req.message)
+            if len(mem_ctx.recent_messages) + 2 > _memory.WORKING_MAX:
+                if _memory_maintenance_worker is not None:
+                    _memory_maintenance_worker.submit(req.user_id, conv_id)
+                raise HTTPException(503, "历史记忆达到容量上限，待后台归档完成后重试")
 
             # 2. 构建编排请求（含对话历史，用于意图识别上下文）
-            history = [
-                {"role": m.role.value, "content": m.content}
-                for m in mem_ctx.recent_messages[-5:]
-            ] if mem_ctx.recent_messages else None
+            from core.memory_protocol import safe_text
+            history = [{"role": m.role.value, "content": safe_text(m.content, 12000), "turn": t.ref}
+                       for t in mem_ctx.selected_turns for m in (t.user, t.assistant)] or None
+            if memory_trace.active():
+                memory_trace.emit('intent_history_selected', indices=list(range(
+                    len(mem_ctx.recent_messages)-len(history or [])+1, len(mem_ctx.recent_messages)+1)),
+                    read_limit=8, state=mem_ctx.state, note='complete turn pairs; actual model fields recorded separately')
 
             with measure_stage("intent"):
-                intent_result = await _orchestrator.recognize_intent(req.message, history=history, state=getattr(mem_ctx, 'state', {}))
+                classification_state = {**mem_ctx.state,
+                    "memory_cache_scope": _memory._conversation_id(req.user_id, conv_id),
+                    "memory_event_candidates": [
+                        {k: e[k] for k in ("event_id", "topic", "entities", "source_turns", "response_status", "user_feedback")}
+                        for e in mem_ctx.event_candidates]}
+                intent_result = await _orchestrator.recognize_intent(req.message, history=history, state=classification_state)
+            memory_trace.emit('classification_result', primary_intent=intent_result.intent.value,
+                intent_strategy=getattr(intent_result, 'intent_strategy', None),
+                secondary_intents=getattr(intent_result, 'secondary_intents', []),
+                protocol_version=getattr(intent_result, 'protocol_version', None),
+                classification_source=getattr(intent_result, 'classification_source', None),
+                classification_status=getattr(intent_result, 'classification_status', None),
+                clarification_required=getattr(intent_result, 'clarification_required', False),
+                cache_hit=getattr(intent_result, 'cache_hit', None), fallback=getattr(intent_result, 'fallback', None))
+            from core.memory_protocol import apply_profile
+            patch = getattr(intent_result, "profile_patch", {}) or {}
+            if patch:
+                mem_ctx.user_profile = apply_profile(mem_ctx.user_profile, patch)
             full_context = mem_ctx.to_prompt_text()
 
             orch_req = OrcReq(
@@ -457,6 +504,8 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
                 intent_confidence=intent_result.confidence,
                 conversation_state=getattr(mem_ctx, "state", {}),
                 intent_result=intent_result,
+                memory_context=mem_ctx,
+                **({'request_id': memory_observation.request_id} if memory_observation else {}),
             )
 
             async def before_unsafe_tool(name):
@@ -478,7 +527,7 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
                 request_id=result.request_id,
                 response=result.response,
                 intent=result.intent.value if result.intent else "other",
-                intent_group=intent_result.intent_group,
+                intent_group=orch_req.intent_group,
                 agent_type=result.agent_type.value,
                 agent_types=[agent_type.value for agent_type in result.agent_types],
                 primary_agent=result.primary_agent.value if result.primary_agent else result.agent_type.value,
@@ -496,14 +545,19 @@ async def chat(req: ChatRequest, http_request: HTTPRequest):
                 status=result.status,
                 retryable=result.retryable,
                 error_code=result.error_code,
+                profile_update_status="pending" if patch and result.status != "failed" else None,
                 performance=performance_snapshot(),
             )
-            await _memory.commit_turn(req.user_id, conv_id, client_id, req.message, response.model_dump(),
-                                      _orchestrator.get_tool_trace(result.request_id), state=orch_req.conversation_state)
-            if response.status != "failed" and _profile_updater is not None:
-                _profile_updater.submit(req.user_id, conv_id)
+            profile_status = await _memory.commit_turn(req.user_id, conv_id, client_id, req.message, response.model_dump(),
+                                      _orchestrator.get_tool_trace(result.request_id), state=orch_req.conversation_state,
+                                      profile_patch=patch, profile_version=profile_version)
+            response.profile_update_status = profile_status
+            if response.status != "failed" and _memory_maintenance_worker is not None:
+                _memory_maintenance_worker.submit(req.user_id, conv_id)
+            else:
+                memory_trace.emit('background_not_triggered', reason='failed_response_or_updater_unavailable')
             return render(response)
-    except TimeoutError as ex:
+    except (TimeoutError, asyncio.TimeoutError) as ex:
         raise HTTPException(504, "本轮处理时间预算已耗尽，请使用相同 client_request_id 重试") from ex
     except (ConversationBusyError, LeaseLostError) as ex:
         raise HTTPException(503, str(ex)) from ex
@@ -547,10 +601,7 @@ async def prometheus_metrics():
 
 @app.post("/search")
 async def search(query: str = Query(min_length=1, max_length=2000), top_k: int = Query(default=5, ge=1, le=20)):
-    """
-    演示检索优化链路：查询改写 → 并行召回 → 重排 → Top-K。
-    展示 MCP 工具调用的核心亮点。
-    """
+    """按配置执行 Hybrid RAG，返回检索证据及耗时、缓存与降级状态。"""
     if _tool_manager is None:
         raise HTTPException(503, "服务未就绪")
     started = time.perf_counter()
@@ -622,8 +673,8 @@ async def add_knowledge(body: BatchDocInput):
     ```json
     {
       "documents": [
-        {"title": "退款政策", "content": "用户在购买后 7 天内可以申请无理由退款..."},
-        {"title": "配送说明", "content": "标准配送 3-5 个工作日..."}
+        {"title": "API 鉴权", "content": "使用 Authorization 请求头传递 Bearer 凭据。"},
+        {"title": "API 限流", "content": "请求返回 429 时，可根据服务方指引实施退避重试。"}
       ]
     }
     ```
@@ -818,7 +869,7 @@ async def embedding_status():
 
 
 class EmbeddingCheckInput(BaseModel):
-    message: str = Field(default='这笔钱能退给我吗？', min_length=1, max_length=2000)
+    message: str = Field(default='如何通过 SDK 接入 OpenRouter？', min_length=1, max_length=2000)
 
 
 @app.post('/integrations/embedding/check', tags=['Embedding'])
@@ -858,7 +909,7 @@ async def _cli():
     print("ModelDesk CLI — 输入 quit 退出\n")
 
     from agents.agent_orchestrator import AgentOrchestrator, Request
-    from memory.conversation_memory import MemoryManager, MsgRole
+    from memory.conversation_memory import MemoryManager
     from core.skill_loader import SkillManager
 
     cfg = _anthropic_cfg()
@@ -886,7 +937,7 @@ async def _cli():
     from tooling.tool_manager import MCPToolManager, Tool
     from tooling.knowledge_base import KnowledgeBase
     from tooling.mcp_client import StandardMCPClient, load_servers
-    from agents.tools import build_shared_rag_tools
+    from agents.tools import build_shared_rag_tools, build_memory_tool
     manager = MCPToolManager(**cfg)
     kb = KnowledgeBase(chroma_host=os.getenv("CHROMA_HOST", "localhost"),
                        chroma_port=int(os.getenv("CHROMA_PORT", "8000")),
@@ -900,6 +951,7 @@ async def _cli():
         tools = build_shared_rag_tools(manager)
         if bridge is not None:
             tools.update(bridge.agent_tools())
+        tools["read_memory"] = build_memory_tool(mem)
         orch.set_shared_tools(tools)
     path = pathlib.Path(os.getenv("MCP_SERVERS_CONFIG", str(pathlib.Path(_ROOT) / "config/mcp_servers.json")))
     enabled = os.getenv("MCP_EXTERNAL_ENABLED", "false").lower() in {"1", "true", "yes"}
@@ -920,18 +972,51 @@ async def _cli():
                 print("再见 ʕ•ᴥ•ʔ")
                 break
 
-            ctx = await mem.get_context(user_id, conv_id, query=msg)
-            history = [
-                {"role": m.role.value, "content": m.content}
-                for m in ctx.recent_messages[-5:]
-            ] if ctx.recent_messages else None
-            req = Request(message=msg, user_id=user_id, conv_id=conv_id, context=ctx.to_prompt_text(), history=history)
-            result = await orch.run(req)
-
-            await mem.add_message(user_id, conv_id, MsgRole.USER, msg)
-            await mem.add_message(user_id, conv_id, MsgRole.ASSISTANT, result.response)
+            if await mem._redis.llen(mem._wm_key(user_id, conv_id)) + 2 > mem.WORKING_MAX:
+                try:
+                    await mem.maintain(user_id, conv_id)
+                except (TimeoutError, asyncio.TimeoutError):
+                    logger.warning("CLI 历史归档超时")
+            profile_version = time.time_ns()
+            async with mem.conversation(user_id, conv_id):
+                ctx = await mem.get_context(user_id, conv_id, query=msg)
+                if len(ctx.recent_messages)+2 > mem.WORKING_MAX:
+                    print("历史记忆达到容量上限，待归档后重试。")
+                    continue
+                from core.memory_protocol import safe_text
+                history = [{"role": m.role.value, "content": safe_text(m.content, 12000), "turn": t.ref}
+                           for t in ctx.selected_turns for m in (t.user, t.assistant)] or None
+                classification_state = {**ctx.state, "memory_cache_scope": mem._conversation_id(user_id, conv_id),
+                    "memory_event_candidates": [
+                        {k:e[k] for k in ("event_id", "topic", "entities", "source_turns", "response_status", "user_feedback")}
+                        for e in ctx.event_candidates]}
+                intent = await orch.recognize_intent(msg, history=history, state=classification_state)
+                from core.memory_protocol import apply_profile
+                patch = getattr(intent, "profile_patch", {})
+                ctx.user_profile = apply_profile(ctx.user_profile, patch)
+                req = Request(message=msg, user_id=user_id, conv_id=conv_id, context=ctx.to_prompt_text(),
+                              history=history, memory_context=ctx, conversation_state=ctx.state,
+                              intent=intent.intent, intent_group=intent.intent_group, urgency=intent.urgency,
+                              intent_confidence=intent.confidence, entities=intent.entities, intent_result=intent)
+                async def before_unsafe_tool(name):
+                    await mem.commit_turn(user_id, conv_id, req.request_id, msg,
+                        {"status":"failed","response":"请先核验工具执行结果。","request_id":req.request_id,
+                         "retryable":False,"error_code":"tool_outcome_unknown"})
+                req.before_unsafe_tool = before_unsafe_tool
+                result = await orch.run(req)
+                profile_status = await mem.commit_turn(user_id, conv_id, req.request_id, msg,
+                    {"status": result.status, "response": result.response, "request_id": result.request_id,
+                     "tools_used": result.tools_used, "escalated": result.escalated},
+                    orch.get_tool_trace(result.request_id), state=req.conversation_state, profile_patch=patch,
+                    profile_version=profile_version)
+            try:
+                await mem.maintain(user_id, conv_id)
+            except (TimeoutError, asyncio.TimeoutError):
+                logger.warning("CLI 历史归档超时")
 
             print(f"\nModelDesk [{result.agent_type.value}]: {result.response}\n")
+            if profile_status == "failed":
+                print("长期画像更新失败，本轮偏好未确认保存。")
     finally:
         await bridge.close()
         await manager._client.close()

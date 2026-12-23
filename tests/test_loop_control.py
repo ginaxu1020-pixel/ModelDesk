@@ -6,7 +6,7 @@ from agents.agent_orchestrator import GeneralAgent, Request, AgentCallError
 from agents.tools import make_tool
 
 
-def exercise(monkeypatch, steps, handler=None):
+def exercise(monkeypatch, steps, handler=None, question='test'):
     calls=[]; executions=[]
     async def create(client,**kwargs):
         calls.append(copy.deepcopy(kwargs))
@@ -20,7 +20,7 @@ def exercise(monkeypatch, steps, handler=None):
     agent.set_shared_tools({'read':make_tool('read','read',{'x':{'type':'integer'}},tool,read_only=True)})
     # Tests isolate the loop from role-specific tool selection.
     monkeypatch.setattr(agent,'get_tools',lambda:agent._shared_tools)
-    try:result=asyncio.run(agent._call_llm(Request(message='test',user_id='u',conv_id='c')))
+    try:result=asyncio.run(agent._call_llm(Request(message=question,user_id='u',conv_id='c')))
     except AgentCallError as ex:result=ex
     return result,calls,executions
 
@@ -64,3 +64,41 @@ def test_configured_one_request_is_final_only(monkeypatch):
     result,calls,executions=exercise(monkeypatch,[answer('证据不足，请补充错误信息')])
     assert 'tools' not in calls[0] and not executions
     assert result.tool_traces[-1]['final_only']
+
+
+@pytest.mark.parametrize('question,content,invalid', [
+    ('我之前遇到过哪些API错误？', '先试一下\n<｜｜DSML｜｜invoke name="read_memory">', True),
+    ('历史问题', '<tool_call>{"name":"read_memory"}</tool_call>', True),
+    ('历史问题', '```xml\n<||DSML||tool_calls>\n</||DSML||tool_calls>\n```', True),
+    ('历史问题', '遇到过401和429。', False),
+    ('如何处理401？', '```python\nprint("<tool_call>")\n```', False),
+    ('请展示DSML工具调用协议示例', '<｜｜DSML｜｜tool_calls>\n</｜｜DSML｜｜tool_calls>', False),
+    ('请给出 tool call 原始格式示例', '```xml\n<tool_call>示例</tool_call>\n```', False),
+    ('请解释工具返回的文本', '例如：\n```xml\n<tool_call>示例</tool_call>\n```', False),
+])
+def test_final_text_protocol_validation(monkeypatch, question, content, invalid):
+    result, calls, executions = exercise(monkeypatch, [answer(content)], question=question)
+    assert len(calls) == 1 and not executions
+    if invalid:
+        assert isinstance(result, AgentCallError)
+        assert result.error_code == 'invalid_agent_output'
+        assert result.tool_traces[-1]['termination_reason'] == 'invalid_final_output'
+        assert content not in str(result)
+    else:
+        assert result.content == content
+
+
+def test_composer_invalid_protocol_uses_existing_answers(monkeypatch):
+    from agents.agent_orchestrator import AgentResponse, AgentType, ResponseComposer
+
+    async def create(client, **kwargs):
+        return SimpleNamespace(content=answer('<||DSML||tool_calls>'), stop_reason='end_turn')
+
+    monkeypatch.setattr('agents.agent_orchestrator.create_message', create)
+    composer = ResponseComposer(SimpleNamespace(), 'mock')
+    result = asyncio.run(composer.compose_result(Request('历史问题', 'u', 'c'), [
+        AgentResponse(AgentType.GENERAL, '401认证错误', True),
+        AgentResponse(AgentType.TECHNICAL, '429限流错误', True),
+    ]))
+    assert result.status == 'partial'
+    assert '401' in result.content and '429' in result.content and 'DSML' not in result.content
